@@ -69,6 +69,10 @@ name = "async_smol"
 required-features = ["async-io"]
 doc-scrape-examples = false
 [[example]]
+name = "ayatana"
+required-features = ["tokio", "ayatana"]
+doc-scrape-examples = true
+[[example]]
 name = "blocking"
 required-features = ["blocking"]
 doc-scrape-examples = true

@@ -36,6 +36,10 @@ pub enum Node<T> {
         /// the last character in the string) indicates that the following
         /// character is the access key.
         label: String,
+        /// Description of the item for assistive technology such as screen
+        /// readers, sent as the DBusMenu `accessible-desc` property.
+        /// An empty string (the default) sends nothing.
+        accessible_desc: String,
         /// Whether the item can be activated or not.
         enabled: bool,
         /// True if the item is visible in the menu.
@@ -77,6 +81,10 @@ pub enum Node<T> {
         /// the last character in the string) indicates that the following
         /// character is the access key.
         label: String,
+        /// Description of the item for assistive technology such as screen
+        /// readers, sent as the DBusMenu `accessible-desc` property.
+        /// An empty string (the default) sends nothing.
+        accessible_desc: String,
         /// Whether the item can be activated or not.
         enabled: bool,
         /// True if the item is visible in the menu.
@@ -114,6 +122,10 @@ pub enum Node<T> {
         /// the last character in the string) indicates that the following
         /// character is the access key.
         label: String,
+        /// Description of the item for assistive technology such as screen
+        /// readers, sent as the DBusMenu `accessible-desc` property.
+        /// An empty string (the default) sends nothing.
+        accessible_desc: String,
         /// Whether the item can be activated or not.
         enabled: bool,
         /// True if the item is visible in the menu.
@@ -159,6 +171,7 @@ impl<T: 'static> From<Node<T>> for MenuItem<T> {
         match node {
             Node::Standard {
                 label,
+                accessible_desc,
                 enabled,
                 visible,
                 icon_name,
@@ -168,6 +181,7 @@ impl<T: 'static> From<Node<T>> for MenuItem<T> {
                 activate,
             } => StandardItem {
                 label,
+                accessible_desc,
                 enabled,
                 visible,
                 icon_name,
@@ -180,6 +194,7 @@ impl<T: 'static> From<Node<T>> for MenuItem<T> {
             Node::Separator => MenuItem::Separator,
             Node::Checkmark {
                 label,
+                accessible_desc,
                 enabled,
                 visible,
                 checked,
@@ -190,6 +205,7 @@ impl<T: 'static> From<Node<T>> for MenuItem<T> {
                 activate,
             } => super::CheckmarkItem {
                 label,
+                accessible_desc,
                 enabled,
                 visible,
                 checked,
@@ -202,6 +218,7 @@ impl<T: 'static> From<Node<T>> for MenuItem<T> {
             .into(),
             Node::Submenu {
                 label,
+                accessible_desc,
                 enabled,
                 visible,
                 icon_name,
@@ -214,6 +231,7 @@ impl<T: 'static> From<Node<T>> for MenuItem<T> {
                     submenu.into_iter().map(MenuItem::from).collect();
                 SubMenu {
                     label,
+                    accessible_desc,
                     enabled,
                     visible,
                     icon_name,
@@ -243,6 +261,7 @@ impl<T> Clone for Node<T> {
         match self {
             Node::Standard {
                 label,
+                accessible_desc,
                 enabled,
                 visible,
                 icon_name,
@@ -252,6 +271,7 @@ impl<T> Clone for Node<T> {
                 activate,
             } => Node::Standard {
                 label: label.clone(),
+                accessible_desc: accessible_desc.clone(),
                 enabled: *enabled,
                 visible: *visible,
                 icon_name: icon_name.clone(),
@@ -263,6 +283,7 @@ impl<T> Clone for Node<T> {
             Node::Separator => Node::Separator,
             Node::Checkmark {
                 label,
+                accessible_desc,
                 enabled,
                 visible,
                 checked,
@@ -273,6 +294,7 @@ impl<T> Clone for Node<T> {
                 activate,
             } => Node::Checkmark {
                 label: label.clone(),
+                accessible_desc: accessible_desc.clone(),
                 enabled: *enabled,
                 visible: *visible,
                 checked: *checked,
@@ -284,6 +306,7 @@ impl<T> Clone for Node<T> {
             },
             Node::Submenu {
                 label,
+                accessible_desc,
                 enabled,
                 visible,
                 icon_name,
@@ -293,6 +316,7 @@ impl<T> Clone for Node<T> {
                 submenu,
             } => Node::Submenu {
                 label: label.clone(),
+                accessible_desc: accessible_desc.clone(),
                 enabled: *enabled,
                 visible: *visible,
                 icon_name: icon_name.clone(),
@@ -319,6 +343,7 @@ impl<T> std::fmt::Debug for Node<T> {
         match self {
             Node::Standard {
                 label,
+                accessible_desc,
                 enabled,
                 visible,
                 icon_name,
@@ -329,6 +354,7 @@ impl<T> std::fmt::Debug for Node<T> {
             } => f
                 .debug_struct("Standard")
                 .field("label", label)
+                .field("accessible_desc", accessible_desc)
                 .field("enabled", enabled)
                 .field("visible", visible)
                 .field("icon_name", icon_name)
@@ -343,6 +369,7 @@ impl<T> std::fmt::Debug for Node<T> {
             Node::Separator => f.debug_struct("Separator").finish(),
             Node::Checkmark {
                 label,
+                accessible_desc,
                 enabled,
                 visible,
                 checked,
@@ -354,6 +381,7 @@ impl<T> std::fmt::Debug for Node<T> {
             } => f
                 .debug_struct("Checkmark")
                 .field("label", label)
+                .field("accessible_desc", accessible_desc)
                 .field("enabled", enabled)
                 .field("visible", visible)
                 .field("checked", checked)
@@ -368,6 +396,7 @@ impl<T> std::fmt::Debug for Node<T> {
                 .finish(),
             Node::Submenu {
                 label,
+                accessible_desc,
                 enabled,
                 visible,
                 icon_name,
@@ -378,6 +407,7 @@ impl<T> std::fmt::Debug for Node<T> {
             } => f
                 .debug_struct("Submenu")
                 .field("label", label)
+                .field("accessible_desc", accessible_desc)
                 .field("enabled", enabled)
                 .field("visible", visible)
                 .field("icon_name", icon_name)

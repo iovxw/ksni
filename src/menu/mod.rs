@@ -791,7 +791,7 @@ impl<T> RawMenuItem<T> {
             } else {
                 updated_props.insert(
                     "accessible-desc".into(),
-                    <OwnedValue as From<Str>>::from(other.accessible_desc.clone().into()),
+                    <OwnedVariant as From<Str>>::from(other.accessible_desc.clone().into()),
                 );
             }
         }
@@ -1111,7 +1111,7 @@ mod test {
             }
             .into()
         }
-        let desc = |props: &HashMap<Cow<'static, str>, OwnedValue>| {
+        let desc = |props: &HashMap<Cow<'static, str>, OwnedVariant>| {
             props
                 .get("accessible-desc")
                 .map(|v| String::try_from(v.try_clone().unwrap()).unwrap())

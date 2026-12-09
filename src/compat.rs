@@ -1,15 +1,18 @@
 #[cfg(all(not(feature = "zruntime"), not(feature = "tokio")))]
 compile_error!(r#"Either "tokio" (default) or "zruntime" must be enabled."#);
 
-#[cfg(all(feature = "zruntime", feature = "tokio"))]
-compile_error!(r#"Features "tokio" and "zruntime" cannot be enabled at the same time."#);
-
 #[cfg(feature = "tokio")]
+#[cfg_attr(
+    all(feature = "tokio", feature = "zruntime"),
+    allow(dead_code, unused_imports)
+)]
 mod tokio {
     use std::future::Future;
 
     pub use tokio::select;
     pub use tokio::sync::Mutex;
+    #[cfg(feature = "zruntime")]
+    pub use tokio::sync::MutexGuard;
     pub use tokio::task_local;
 
     // remove the return value to compat with zruntime
@@ -41,17 +44,19 @@ mod tokio {
         pub use tokio::sync::oneshot::{channel, Receiver, Sender};
     }
 }
-#[cfg(feature = "tokio")]
+#[cfg(all(feature = "tokio", not(feature = "zruntime")))]
 pub use tokio::*;
 
-#[cfg(all(feature = "zruntime", not(feature = "tokio")))]
+#[cfg(feature = "zruntime")]
 mod zrt {
     use std::future::Future;
 
+    pub use task_local::task_local;
     #[cfg(feature = "blocking")]
     pub use zruntime::block_on;
     pub use zruntime::lock::Mutex;
-    pub use task_local::task_local;
+    #[cfg(feature = "tokio")]
+    pub use zruntime::lock::MutexGuard;
 
     pub fn spawn<F>(future: F)
     where
@@ -118,7 +123,103 @@ mod zrt {
 #[cfg(all(feature = "zruntime", not(feature = "tokio")))]
 pub use zrt::*;
 
-#[cfg(all(test, feature = "zruntime", not(feature = "tokio")))]
+// Both features can be enabled at once through Cargo feature unification. In that
+// case the runtime is chosen at run time: Tokio when a Tokio runtime is current,
+// zruntime otherwise. This matches how zbus 6 picks the runtime for a connection.
+#[cfg(all(feature = "tokio", feature = "zruntime"))]
+mod both {
+    use std::future::Future;
+    use std::ops::{Deref, DerefMut};
+
+    // These are runtime-agnostic, so just use the zrt implementations. Macros in
+    // particular cannot be selected at run time.
+    pub use super::zrt::{mpsc, oneshot, select, task_local};
+
+    fn tokio_running() -> bool {
+        tokio::runtime::Handle::try_current().is_ok()
+    }
+
+    pub fn spawn<F>(future: F)
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        if tokio_running() {
+            super::tokio::spawn(future);
+        } else {
+            super::zrt::spawn(future);
+        }
+    }
+
+    #[cfg(feature = "blocking")]
+    pub fn block_on<T>(future: impl Future<Output = T>) -> T {
+        if tokio_running() {
+            super::tokio::block_on(future)
+        } else {
+            super::zrt::block_on(future)
+        }
+    }
+
+    // The runtime can only be chosen when the lock is created: every user of one
+    // `Mutex` must share the same lock primitive. Both primitives keep working
+    // when awaited from another runtime, so a `Handle` can move between runtimes.
+    pub struct Mutex<T>(MutexInner<T>);
+
+    enum MutexInner<T> {
+        Tokio(super::tokio::Mutex<T>),
+        ZRuntime(super::zrt::Mutex<T>),
+    }
+
+    impl<T> Mutex<T> {
+        pub fn new(value: T) -> Self {
+            if tokio_running() {
+                Self(MutexInner::Tokio(super::tokio::Mutex::new(value)))
+            } else {
+                Self(MutexInner::ZRuntime(super::zrt::Mutex::new(value)))
+            }
+        }
+
+        pub async fn lock(&self) -> MutexGuard<'_, T> {
+            match &self.0 {
+                MutexInner::Tokio(mutex) => MutexGuard(MutexGuardInner::Tokio(mutex.lock().await)),
+                MutexInner::ZRuntime(mutex) => {
+                    MutexGuard(MutexGuardInner::ZRuntime(mutex.lock().await))
+                }
+            }
+        }
+    }
+
+    pub struct MutexGuard<'a, T>(MutexGuardInner<'a, T>);
+
+    enum MutexGuardInner<'a, T> {
+        Tokio(super::tokio::MutexGuard<'a, T>),
+        ZRuntime(super::zrt::MutexGuard<'a, T>),
+    }
+
+    impl<T> Deref for MutexGuard<'_, T> {
+        type Target = T;
+
+        fn deref(&self) -> &Self::Target {
+            match &self.0 {
+                MutexGuardInner::Tokio(guard) => &**guard,
+                MutexGuardInner::ZRuntime(guard) => &**guard,
+            }
+        }
+    }
+
+    impl<T> DerefMut for MutexGuard<'_, T> {
+        fn deref_mut(&mut self) -> &mut Self::Target {
+            match &mut self.0 {
+                MutexGuardInner::Tokio(guard) => &mut **guard,
+                MutexGuardInner::ZRuntime(guard) => &mut **guard,
+            }
+        }
+    }
+}
+#[cfg(all(feature = "tokio", feature = "zruntime"))]
+pub use both::*;
+
+#[cfg(all(test, feature = "zruntime"))]
 macro_rules! zruntime_test {
     (
         $(#[$meta:meta])*
@@ -131,5 +232,5 @@ macro_rules! zruntime_test {
         }
     };
 }
-#[cfg(all(test, feature = "zruntime", not(feature = "tokio")))]
+#[cfg(all(test, feature = "zruntime"))]
 pub(crate) use zruntime_test;

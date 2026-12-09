@@ -765,17 +765,24 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "tokio")]
+    #[cfg(all(feature = "tokio", not(feature = "zruntime")))]
     fn blocking_lock_service<'a, T>(
         service: &'a Arc<crate::compat::Mutex<State<T>>>,
     ) -> tokio::sync::MutexGuard<'a, State<T>> {
         service.blocking_lock()
     }
 
-    #[cfg(feature = "zruntime")]
+    #[cfg(all(feature = "zruntime", not(feature = "tokio")))]
     fn blocking_lock_service<'a, T>(
         service: &'a Arc<crate::compat::Mutex<State<T>>>,
     ) -> zruntime::lock::MutexGuard<'a, State<T>> {
+        zruntime::block_on(service.lock())
+    }
+
+    #[cfg(all(feature = "tokio", feature = "zruntime"))]
+    fn blocking_lock_service<'a, T>(
+        service: &'a Arc<crate::compat::Mutex<State<T>>>,
+    ) -> crate::compat::MutexGuard<'a, State<T>> {
         zruntime::block_on(service.lock())
     }
 
@@ -1864,7 +1871,7 @@ mod tests {
         assert_eq!(properties, properties! { "label" => "item" });
     }
 
-    #[cfg_attr(feature = "tokio", tokio::test)]
+    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
     #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn assert_root_menu_clicked_returns_invalid_args() {
         let service = Service::new(TestTray).state;
@@ -1881,7 +1888,7 @@ mod tests {
 
     /// Calling `run_about2show_hook` with a valid non-root submenu ID returns
     /// `true` (the submenu exists).
-    #[cfg_attr(feature = "tokio", tokio::test)]
+    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
     #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn run_about2show_hook_valid_non_root_returns_true() {
         let service = Service::new(TestTray).state;
@@ -1898,7 +1905,7 @@ mod tests {
 
     /// Calling `run_about2show_hook` with an unknown or negative ID returns
     /// `false` (item not found).
-    #[cfg_attr(feature = "tokio", tokio::test)]
+    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
     #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn run_about2show_hook_invalid_id_returns_false() {
         let service = Service::new(TestTray).state;

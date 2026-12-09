@@ -20,9 +20,12 @@ async fn sleep(duration: Duration) {
     tokio::time::sleep(duration).await;
 }
 
-#[cfg(all(feature = "async-io", not(feature = "tokio")))]
+#[cfg(all(feature = "zruntime", not(feature = "tokio")))]
 async fn sleep(duration: Duration) {
-    smol::Timer::after(duration).await;
+    zruntime::SharedRuntime::current()
+        .expect("a zruntime for this thread")
+        .sleep(duration)
+        .await;
 }
 
 #[cfg(feature = "tokio")]
@@ -36,13 +39,13 @@ where
         .expect("blocking helper should complete")
 }
 
-#[cfg(all(feature = "async-io", not(feature = "tokio")))]
+#[cfg(all(feature = "zruntime", not(feature = "tokio")))]
 async fn with_blocking<T, F>(f: F) -> T
 where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
-    smol::unblock(f).await
+    zruntime::unblock(f).await
 }
 
 async fn wait_until(timeout: Duration, condition: impl Fn() -> bool, description: &str) {
@@ -704,8 +707,11 @@ pub async fn non_standard_compatibility() {
     let check_service_name = service_name.clone();
     with_blocking(move || {
         let _: () = message_body(new_title.wait(DEFAULT_TIMEOUT));
-        let (interface, changed, invalidated): (String, HashMap<String, OwnedVariant>, Vec<String>) =
-            message_body(properties_changed.wait(DEFAULT_TIMEOUT));
+        let (interface, changed, invalidated): (
+            String,
+            HashMap<String, OwnedVariant>,
+            Vec<String>,
+        ) = message_body(properties_changed.wait(DEFAULT_TIMEOUT));
         assert_eq!(interface, SNI_INTERFACE);
         assert!(invalidated.is_empty());
         assert!(changed.contains_key("WindowId"));

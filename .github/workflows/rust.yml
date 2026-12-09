@@ -15,9 +15,9 @@ jobs:
           - '--features blocking' # tokio + blocking
           - '--features ayatana' # tokio + ayatana
           - '--features blocking,ayatana' # tokio + blocking + ayatana
-          - '--no-default-features --features async-io' # async-io
-          - '--no-default-features --features async-io,ayatana' # async-io + ayatana
-          - '--no-default-features --features async-io,blocking' # async-io + blocking
+          - '--no-default-features --features zruntime' # zruntime
+          - '--no-default-features --features zruntime,ayatana' # zruntime + ayatana
+          - '--no-default-features --features zruntime,blocking' # zruntime + blocking
         include:
         # Allow failures on nightly
         - rust: nightly

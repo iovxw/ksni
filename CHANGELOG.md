@@ -1,5 +1,8 @@
 # Unreleased
 
+## Changed
+- The `async-io` feature has been replaced by `zruntime`, which is the new default runtime used by zbus
+
 ## Added
 - `accessible_desc` on `StandardItem`, `CheckmarkItem` and `SubMenu`, so screen readers can describe an item beyond its label
 

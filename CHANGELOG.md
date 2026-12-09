@@ -1,3 +1,8 @@
+# Unreleased
+
+## Changed
+- The `async-io` feature has been replaced by `zruntime`, which is the new default runtime used by zbus
+
 # 0.3.8 (2026-11-25)
 
 ## Added

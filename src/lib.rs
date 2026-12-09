@@ -5,11 +5,11 @@
 //! # Async Runtime
 //!
 //! ksni uses [Tokio] by default, but can be runtime-agnostic by disabling the "tokio" feature and
-//! enabling the "async-io" feature
+//! enabling the "[zruntime]" feature
 //!
 //! ```toml
 //! [dependencies]
-//! ksni = { version = "0.3", default-features = false, features = ["async-io"] }
+//! ksni = { version = "0.3", default-features = false, features = ["zruntime"] }
 //! ```
 //!
 //! # Blocking API
@@ -22,6 +22,7 @@
 //! ```
 //!
 //! [Tokio]: https://tokio.rs
+//! [zruntime]: https://docs.rs/zruntime
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 use std::cell::Cell;

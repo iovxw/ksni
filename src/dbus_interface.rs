@@ -906,17 +906,17 @@ impl<T: Tray> DbusMenu<T> {
 /// The grace period is exercised by directly manipulating the event timestamp,
 /// because a real D-Bus round trip can not reliably land on either side of a
 /// 20ms boundary.
-#[cfg(all(test, any(feature = "tokio", feature = "async-io")))]
+#[cfg(all(test, any(feature = "tokio", feature = "zruntime")))]
 mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    #[cfg(feature = "async-io")]
+    #[cfg(feature = "zruntime")]
     use macro_rules_attribute::apply;
-    #[cfg(feature = "async-io")]
-    use smol_macros::test;
 
     use super::{Context, StatusNotifierItem, TokenState, TOKEN_MAX_AGE};
+    #[cfg(feature = "zruntime")]
+    use crate::compat::zruntime_test;
     use crate::service::Service;
     use crate::Tray;
 
@@ -952,7 +952,7 @@ mod tests {
     }
 
     #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn current_event_token_before_during_and_after_event() {
         let service = service();
         let ctx = service.context.clone();
@@ -984,7 +984,7 @@ mod tests {
     }
 
     #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn waiting_event_reports_no_token() {
         let service = service();
         let ctx = service.context.clone();
@@ -1007,7 +1007,7 @@ mod tests {
     }
 
     #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn retrieve_token_is_waiting_when_queue_is_empty() {
         let ctx = Context::new();
         let before = Instant::now();
@@ -1018,7 +1018,7 @@ mod tests {
     }
 
     #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn retrieve_token_pops_fifo() {
         let ctx = Context::new();
         ctx.pending_tokens.push((Instant::now(), "first".into()));
@@ -1036,7 +1036,7 @@ mod tests {
     }
 
     #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn retrieve_token_discards_expired_token() {
         let ctx = Context::new();
         ctx.pending_tokens.push((
@@ -1048,7 +1048,7 @@ mod tests {
     }
 
     #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn retrieve_token_skips_expired_token_and_returns_fresh_one() {
         let ctx = Context::new();
         ctx.pending_tokens.push((
@@ -1066,7 +1066,7 @@ mod tests {
     /// A token sent before any event is delivered to the next event, and is not
     /// visible anymore once that event finished.
     #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn advance_token_is_delivered_to_next_event() {
         let service = service();
         let sni = StatusNotifierItem::new(service.clone());
@@ -1082,7 +1082,7 @@ mod tests {
     }
 
     #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn event_without_token_reports_none() {
         let service = service();
         let seen = service
@@ -1094,7 +1094,7 @@ mod tests {
     /// Queued tokens are consumed in order, and tokens older than the maximum
     /// age are discarded so they do not block newer ones.
     #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn queued_tokens_are_fifo_and_expire() {
         let service = service();
         let sni = StatusNotifierItem::new(service.clone());
@@ -1123,7 +1123,7 @@ mod tests {
 
     /// Events that can not open a window must not steal a queued token.
     #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn event_without_window_does_not_consume_token() {
         let service = service();
         let sni = StatusNotifierItem::new(service.clone());
@@ -1142,7 +1142,7 @@ mod tests {
     /// A token arriving while the event is running belongs to it when it is
     /// delivered within the grace period.
     #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn late_token_within_grace_belongs_to_running_event() {
         let service = service();
         let sni = StatusNotifierItem::new(service.clone());
@@ -1170,7 +1170,7 @@ mod tests {
     /// A token arriving after the grace period belongs to the next event, and
     /// the running event is left without a token.
     #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn late_token_beyond_grace_is_queued_for_next_event() {
         let service = service();
         let sni = StatusNotifierItem::new(service.clone());
@@ -1197,7 +1197,7 @@ mod tests {
     /// A token must not overwrite the token of an event that already has one;
     /// it goes to the next event instead.
     #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn token_does_not_override_event_that_already_has_token() {
         let service = service();
         let sni = StatusNotifierItem::new(service.clone());

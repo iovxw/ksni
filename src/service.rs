@@ -712,16 +712,16 @@ fn hash_of<T: Hash>(v: T) -> u64 {
     hasher.finish()
 }
 
-#[cfg(all(test, any(feature = "tokio", feature = "async-io")))]
+#[cfg(all(test, any(feature = "tokio", feature = "zruntime")))]
 mod tests {
     use std::sync::Arc;
 
     use super::{Service, State};
+    #[cfg(feature = "zruntime")]
+    use crate::compat::zruntime_test;
     use crate::{menu::StandardItem, Tray};
-    #[cfg(feature = "async-io")]
+    #[cfg(feature = "zruntime")]
     use macro_rules_attribute::apply;
-    #[cfg(feature = "async-io")]
-    use smol_macros::test;
     use zbus::OwnedVariant;
 
     #[derive(Clone, Default)]
@@ -772,11 +772,11 @@ mod tests {
         service.blocking_lock()
     }
 
-    #[cfg(feature = "async-io")]
+    #[cfg(feature = "zruntime")]
     fn blocking_lock_service<'a, T>(
         service: &'a Arc<crate::compat::Mutex<State<T>>>,
-    ) -> async_lock::MutexGuard<'a, State<T>> {
-        async_io::block_on(service.lock())
+    ) -> zruntime::lock::MutexGuard<'a, State<T>> {
+        zruntime::block_on(service.lock())
     }
 
     fn layout_children(
@@ -1865,7 +1865,7 @@ mod tests {
     }
 
     #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn assert_root_menu_clicked_returns_invalid_args() {
         let service = Service::new(TestTray).state;
         let conn = zbus::Connection::session().await.unwrap();
@@ -1882,7 +1882,7 @@ mod tests {
     /// Calling `run_about2show_hook` with a valid non-root submenu ID returns
     /// `true` (the submenu exists).
     #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn run_about2show_hook_valid_non_root_returns_true() {
         let service = Service::new(TestTray).state;
         let conn = zbus::Connection::session().await.unwrap();
@@ -1899,7 +1899,7 @@ mod tests {
     /// Calling `run_about2show_hook` with an unknown or negative ID returns
     /// `false` (item not found).
     #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn run_about2show_hook_invalid_id_returns_false() {
         let service = Service::new(TestTray).state;
         let conn = zbus::Connection::session().await.unwrap();

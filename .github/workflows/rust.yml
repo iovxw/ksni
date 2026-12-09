@@ -18,6 +18,8 @@ jobs:
           - '--no-default-features --features zruntime' # zruntime
           - '--no-default-features --features zruntime,ayatana' # zruntime + ayatana
           - '--no-default-features --features zruntime,blocking' # zruntime + blocking
+          - '--features zruntime' # tokio + zruntime
+          - '--features zruntime,blocking' # tokio + zruntime + blocking
         include:
         # Allow failures on nightly
         - rust: nightly

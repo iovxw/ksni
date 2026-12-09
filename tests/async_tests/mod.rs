@@ -15,7 +15,7 @@ use crate::common::{
     SNI_PATH, WATCHER_NAME, WATCHER_PATH,
 };
 
-#[cfg(feature = "tokio")]
+#[cfg(all(feature = "tokio", not(feature = "zruntime")))]
 async fn sleep(duration: Duration) {
     tokio::time::sleep(duration).await;
 }
@@ -28,7 +28,19 @@ async fn sleep(duration: Duration) {
         .await;
 }
 
-#[cfg(feature = "tokio")]
+#[cfg(all(feature = "tokio", feature = "zruntime"))]
+async fn sleep(duration: Duration) {
+    if tokio::runtime::Handle::try_current().is_ok() {
+        tokio::time::sleep(duration).await;
+    } else {
+        zruntime::SharedRuntime::current()
+            .expect("a zruntime for this thread")
+            .sleep(duration)
+            .await;
+    }
+}
+
+#[cfg(all(feature = "tokio", not(feature = "zruntime")))]
 async fn with_blocking<T, F>(f: F) -> T
 where
     T: Send + 'static,
@@ -46,6 +58,21 @@ where
     F: FnOnce() -> T + Send + 'static,
 {
     zruntime::unblock(f).await
+}
+
+#[cfg(all(feature = "tokio", feature = "zruntime"))]
+async fn with_blocking<T, F>(f: F) -> T
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    if tokio::runtime::Handle::try_current().is_ok() {
+        tokio::task::spawn_blocking(f)
+            .await
+            .expect("blocking helper should complete")
+    } else {
+        zruntime::unblock(f).await
+    }
 }
 
 async fn wait_until(timeout: Duration, condition: impl Fn() -> bool, description: &str) {

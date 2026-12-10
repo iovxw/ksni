@@ -48,7 +48,7 @@ futures-executor = "0.3"
 macro_rules_attribute = "0.2"
 image = "0.25"
 zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
-ashpd = { version = "0.13", default-features = false, features = ["async-io"]}
+ashpd = { version = "0.14", default-features = false, features = ["async-io"]}
 chrono = "0.4"
 gtk4 = "0.11"
 

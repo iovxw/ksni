@@ -41,3 +41,23 @@ jobs:
     - name: Run Tests
       run: cargo nextest run --verbose --no-fail-fast ${{ matrix.feature-flags }}
       continue-on-error: ${{ matrix.can-fail || false }}
+
+  msrv:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Install Dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libdbus-1-dev
+    - name: Setup Rust
+      uses: hecrj/setup-rust-action@v1
+      with:
+        rust-version: "1.89.0"
+    - uses: actions/checkout@master
+    - name: Install cargo-msrv
+      uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-msrv
+    - name: Verify MSRV
+      run: cargo msrv verify -- cargo check --lib --all-features

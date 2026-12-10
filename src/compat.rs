@@ -152,13 +152,7 @@ mod both {
     }
 
     #[cfg(feature = "blocking")]
-    pub fn block_on<T>(future: impl Future<Output = T>) -> T {
-        if tokio_running() {
-            super::tokio::block_on(future)
-        } else {
-            super::zrt::block_on(future)
-        }
-    }
+    pub use zbus::block_on;
 
     // The runtime can only be chosen when the lock is created: every user of one
     // `Mutex` must share the same lock primitive. Both primitives keep working

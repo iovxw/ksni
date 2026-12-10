@@ -58,3 +58,6 @@
 [submodule "reference/cosmic-applets"]
 	path = reference/cosmic-applets
 	url = https://github.com/pop-os/cosmic-applets
+[submodule "reference/libdbusmenu-lxqt"]
+	path = reference/libdbusmenu-lxqt
+	url = https://github.com/lxqt/libdbusmenu-lxqt

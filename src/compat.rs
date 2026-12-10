@@ -2,17 +2,15 @@
 compile_error!(r#"Either "tokio" (default) or "zruntime" must be enabled."#);
 
 #[cfg(feature = "tokio")]
-#[cfg_attr(
-    all(feature = "tokio", feature = "zruntime"),
-    allow(dead_code, unused_imports)
-)]
 mod tokio {
     use std::future::Future;
 
+    #[cfg(not(feature = "zruntime"))]
     pub use tokio::select;
     pub use tokio::sync::Mutex;
     #[cfg(feature = "zruntime")]
     pub use tokio::sync::MutexGuard;
+    #[cfg(not(feature = "zruntime"))]
     pub use tokio::task_local;
 
     // remove the return value to compat with zruntime
@@ -24,7 +22,7 @@ mod tokio {
         tokio::spawn(future);
     }
 
-    #[cfg(feature = "blocking")]
+    #[cfg(all(feature = "blocking", not(feature = "zruntime")))]
     pub fn block_on<T>(future: impl Future<Output = T>) -> T {
         use std::sync::LazyLock;
         use tokio::runtime::Runtime;
@@ -37,9 +35,11 @@ mod tokio {
         RUNTIME.block_on(future)
     }
 
+    #[cfg(not(feature = "zruntime"))]
     pub mod mpsc {
         pub use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
     }
+    #[cfg(not(feature = "zruntime"))]
     pub mod oneshot {
         pub use tokio::sync::oneshot::{channel, Receiver, Sender};
     }
@@ -52,7 +52,7 @@ mod zrt {
     use std::future::Future;
 
     pub use task_local::task_local;
-    #[cfg(feature = "blocking")]
+    #[cfg(all(feature = "blocking", not(feature = "tokio")))]
     pub use zruntime::block_on;
     pub use zruntime::lock::Mutex;
     #[cfg(feature = "tokio")]

@@ -419,6 +419,45 @@ fn dbusmenu_protocol() {
     let layout_all = decode_layout(layout_all);
     assert!(find_layout_by_label(&layout_all, "Extra").is_some());
 
+    let submenu_id = find_layout_by_label(&layout_all, "More")
+        .expect("submenu should exist")
+        .id;
+    let root_children_before: Vec<i32> = layout_all.children.iter().map(|child| child.id).collect();
+
+    let layout_updated =
+        spawn_signal_waiter(&service_name, MENU_PATH, MENU_INTERFACE, "LayoutUpdated");
+    handle
+        .update(|tray| {
+            tray.extra_submenu_child = true;
+        })
+        .expect("tray should still be alive for submenu layout updates");
+    let (submenu_revision, parent): (u32, i32) = message_body(layout_updated.wait(DEFAULT_TIMEOUT));
+    assert_eq!(
+        parent, submenu_id,
+        "only the changed submenu should be announced"
+    );
+    assert!(submenu_revision > revision);
+
+    let (_, submenu_layout): (u32, LayoutTuple) = proxy
+        .call("GetLayout", &(submenu_id, -1_i32, Vec::<String>::new()))
+        .unwrap();
+    let submenu_layout = decode_layout(submenu_layout);
+    assert!(find_layout_by_label(&submenu_layout, "Nested extra").is_some());
+
+    let (_, layout_all_after): (u32, LayoutTuple) = proxy
+        .call("GetLayout", &(0_i32, -1_i32, Vec::<String>::new()))
+        .unwrap();
+    let layout_all_after = decode_layout(layout_all_after);
+    let root_children_after: Vec<i32> = layout_all_after
+        .children
+        .iter()
+        .map(|child| child.id)
+        .collect();
+    assert_eq!(
+        root_children_before, root_children_after,
+        "root-level item ids must stay stable"
+    );
+
     handle.shutdown().wait();
     watcher.close();
 }

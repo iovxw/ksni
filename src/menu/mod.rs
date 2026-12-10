@@ -195,7 +195,6 @@ impl<T> From<StandardItem<T>> for MenuItem<T> {
 
 impl<T: 'static> From<StandardItem<T>> for RawMenuItem<T> {
     fn from(item: StandardItem<T>) -> Self {
-        let activate = item.activate;
         Self {
             r#type: ItemType::Standard,
             label: item.label,
@@ -206,9 +205,7 @@ impl<T: 'static> From<StandardItem<T>> for RawMenuItem<T> {
             icon_data: item.icon_data,
             shortcut: item.shortcut,
             disposition: item.disposition,
-            on_clicked: Box::new(move |this: &mut T, _id| {
-                (activate)(this);
-            }),
+            on_clicked: item.activate,
             ..Default::default()
         }
     }
@@ -304,7 +301,8 @@ impl<T> From<SubMenu<T>> for RawMenuItem<T> {
             icon_data: item.icon_data,
             shortcut: item.shortcut,
             disposition: item.disposition,
-            on_clicked: Box::new(move |_this: &mut T, _id| Default::default()),
+            is_submenu: true,
+            on_clicked: Box::new(move |_this: &mut T| Default::default()),
             ..Default::default()
         }
     }
@@ -429,7 +427,6 @@ impl<T> From<CheckmarkItem<T>> for MenuItem<T> {
 
 impl<T: 'static> From<CheckmarkItem<T>> for RawMenuItem<T> {
     fn from(item: CheckmarkItem<T>) -> Self {
-        let activate = item.activate;
         Self {
             r#type: ItemType::Standard,
             label: item.label,
@@ -446,9 +443,7 @@ impl<T: 'static> From<CheckmarkItem<T>> for RawMenuItem<T> {
                 ToggleState::Off
             },
             disposition: item.disposition,
-            on_clicked: Box::new(move |this: &mut T, _id| {
-                (activate)(this);
-            }),
+            on_clicked: item.activate,
             ..Default::default()
         }
     }
@@ -622,7 +617,10 @@ pub(crate) struct RawMenuItem<T> {
     /// How the menuitem feels the information it's displaying to the
     /// user should be presented.
     disposition: Disposition,
-    pub on_clicked: Box<dyn Fn(&mut T, usize) + Send>,
+    /// Whether this item is a submenu, even if it has no children yet.
+    is_submenu: bool,
+    /// Callback invoked when the item is clicked.
+    pub on_clicked: Box<dyn Fn(&mut T) + Send>,
 }
 
 macro_rules! if_not_default_then_insert {
@@ -663,13 +661,57 @@ impl<T> fmt::Debug for RawMenuItem<T> {
 }
 
 impl<T> RawMenuItem<T> {
+    /// Compare every serialized field, ignoring the click callback.
+    pub(crate) fn same_props(&self, other: &Self) -> bool {
+        self.r#type == other.r#type
+            && self.label == other.label
+            && self.accessible_desc == other.accessible_desc
+            && self.enabled == other.enabled
+            && self.visible == other.visible
+            && self.icon_name == other.icon_name
+            && self.icon_data == other.icon_data
+            && self.shortcut == other.shortcut
+            && self.toggle_type == other.toggle_type
+            && self.toggle_state == other.toggle_state
+            && self.disposition == other.disposition
+            && self.is_submenu == other.is_submenu
+    }
+
+    /// Hash of every serialized field, used to speed up menu diffing.
+    pub(crate) fn props_hash(&self) -> u64 {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        let mut hasher = DefaultHasher::new();
+        self.r#type.hash(&mut hasher);
+        self.label.hash(&mut hasher);
+        self.accessible_desc.hash(&mut hasher);
+        self.enabled.hash(&mut hasher);
+        self.visible.hash(&mut hasher);
+        self.icon_name.hash(&mut hasher);
+        self.icon_data.hash(&mut hasher);
+        self.shortcut.hash(&mut hasher);
+        self.toggle_type.hash(&mut hasher);
+        self.toggle_state.hash(&mut hasher);
+        self.disposition.hash(&mut hasher);
+        self.is_submenu.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Whether two items are the same kind of entry, so a property update can
+    /// be applied in place instead of replacing the whole item.
+    pub(crate) fn compatible_with(&self, other: &Self) -> bool {
+        self.r#type == other.r#type
+            && self.toggle_type == other.toggle_type
+            && self.is_submenu == other.is_submenu
+    }
+
     pub(crate) fn to_dbus_map(
         &self,
         property_filter: &[String],
-        has_children: bool,
     ) -> HashMap<Cow<'static, str>, OwnedVariant> {
-        let mut properties: HashMap<Cow<'static, str>, OwnedVariant> = HashMap::with_capacity(12);
-        if has_children
+        let mut properties: HashMap<Cow<'static, str>, OwnedVariant> = HashMap::new();
+        if self.is_submenu
             && (property_filter.is_empty()
                 || property_filter.iter().any(|s| s == "children-display"))
         {
@@ -769,10 +811,7 @@ impl<T> RawMenuItem<T> {
             if other.r#type == default.r#type {
                 removed_props.push("type".into());
             } else {
-                updated_props.insert(
-                    "type".into(),
-                    <OwnedVariant as From<Str>>::from(other.r#type.to_string().into()),
-                );
+                updated_props.insert("type".into(), other.r#type.into());
             }
         }
         if self.label != other.label {
@@ -845,10 +884,7 @@ impl<T> RawMenuItem<T> {
             if other.toggle_type == default.toggle_type {
                 removed_props.push("toggle-type".into());
             } else {
-                updated_props.insert(
-                    "toggle-type".into(),
-                    <OwnedVariant as From<Str>>::from(other.toggle_type.to_string().into()),
-                );
+                updated_props.insert("toggle-type".into(), other.toggle_type.into());
             }
         }
         if self.toggle_state != other.toggle_state {
@@ -865,10 +901,17 @@ impl<T> RawMenuItem<T> {
             if other.disposition == default.disposition {
                 removed_props.push("disposition".into());
             } else {
+                updated_props.insert("disposition".into(), other.disposition.into());
+            }
+        }
+        if self.is_submenu != other.is_submenu {
+            if other.is_submenu {
                 updated_props.insert(
-                    "disposition".into(),
-                    <OwnedVariant as From<Str>>::from(other.disposition.to_string().into()),
+                    "children-display".into(),
+                    <OwnedVariant as From<Str>>::from(Str::from_static("submenu")),
                 );
+            } else {
+                removed_props.push("children-display".into());
             }
         }
         if updated_props.is_empty() && removed_props.is_empty() {
@@ -893,14 +936,15 @@ impl<T> Default for RawMenuItem<T> {
             toggle_type: ToggleType::Null,
             toggle_state: ToggleState::Indeterminate,
             disposition: Disposition::Normal,
+            is_submenu: false,
             //submenu: Vec::default(),
-            on_clicked: Box::new(|_this: &mut T, _id| Default::default()),
+            on_clicked: Box::new(|_this: &mut T| Default::default()),
         }
     }
 }
 
 #[allow(dead_code)]
-#[derive(Debug, Eq, PartialEq, Clone)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 enum ItemType {
     /// An item which can be clicked to trigger an action or show another menu
     Standard,
@@ -929,7 +973,7 @@ impl From<ItemType> for OwnedVariant {
     }
 }
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 enum ToggleType {
     /// Item is an independent togglable item
     Checkmark,
@@ -963,7 +1007,7 @@ impl From<ToggleType> for OwnedVariant {
     }
 }
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 enum ToggleState {
     Off = 0,
     On = 1,
@@ -978,7 +1022,7 @@ impl From<ToggleState> for OwnedVariant {
 
 /// How the menuitem feels the information it's displaying to the
 /// user should be presented.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 pub enum Disposition {
     /// A standard menu item
     Normal,
@@ -1020,8 +1064,15 @@ impl From<Disposition> for OwnedVariant {
 pub(crate) fn menu_flatten<T: 'static>(
     items: Vec<MenuItem<T>>,
 ) -> Vec<(RawMenuItem<T>, Vec<usize>)> {
-    let mut result: Vec<(RawMenuItem<T>, Vec<usize>)> =
-        vec![(RawMenuItem::default(), Vec::with_capacity(items.len()))];
+    let mut result: Vec<(RawMenuItem<T>, Vec<usize>)> = Vec::with_capacity(items.len() + 1);
+    result.push((
+        RawMenuItem {
+            // The root item is the menu container itself, even when it is empty.
+            is_submenu: true,
+            ..Default::default()
+        },
+        Vec::with_capacity(items.len()),
+    ));
 
     // Vec to VecDeque guaranteed O(1) and no alloc
     let mut stack = vec![(VecDeque::from(items), 0)]; // (menu, menu's parent index in result)
@@ -1061,7 +1112,6 @@ pub(crate) fn menu_flatten<T: 'static>(
                     }
                 }
                 MenuItem::RadioGroup(group) => {
-                    let offset = result.len();
                     let on_selected = Arc::new(Mutex::new(group.select));
                     for (idx, option) in group.options.into_iter().enumerate() {
                         let on_selected = on_selected.clone();
@@ -1080,8 +1130,8 @@ pub(crate) fn menu_flatten<T: 'static>(
                                 ToggleState::Off
                             },
                             disposition: option.disposition,
-                            on_clicked: Box::new(move |this: &mut T, id| {
-                                (on_selected.lock().unwrap())(this, id - offset);
+                            on_clicked: Box::new(move |this: &mut T| {
+                                (on_selected.lock().unwrap())(this, idx);
                             }),
                             ..Default::default()
                         };
@@ -1118,12 +1168,12 @@ mod test {
         };
 
         // Empty (the default) sends nothing, so existing menus are unchanged.
-        assert_eq!(desc(&raw("").to_dbus_map(&[], false)), None);
-        let props = raw("Opens the window").to_dbus_map(&[], false);
+        assert_eq!(desc(&raw("").to_dbus_map(&[])), None);
+        let props = raw("Opens the window").to_dbus_map(&[]);
         assert_eq!(desc(&props).as_deref(), Some("Opens the window"));
         // A property filter that leaves it out drops it.
         assert_eq!(
-            desc(&raw("Opens the window").to_dbus_map(&["label".into()], false)),
+            desc(&raw("Opens the window").to_dbus_map(&["label".into()])),
             None
         );
 
@@ -1142,7 +1192,7 @@ mod test {
         }
         .into();
         assert_eq!(
-            desc(&check.to_dbus_map(&[], false)).as_deref(),
+            desc(&check.to_dbus_map(&[])).as_deref(),
             Some("Current choice")
         );
         let sub: RawMenuItem<()> = SubMenu {
@@ -1150,7 +1200,9 @@ mod test {
             ..Default::default()
         }
         .into();
-        assert_eq!(desc(&sub.to_dbus_map(&[], true)).as_deref(), Some("More"));
+        assert_eq!(desc(&sub.to_dbus_map(&[])).as_deref(), Some("More"));
+        // An empty submenu still advertises itself as a submenu.
+        assert!(sub.to_dbus_map(&[]).contains_key("children-display"));
     }
 
     #[test]

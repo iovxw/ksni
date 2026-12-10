@@ -173,6 +173,7 @@ pub struct TestTray<const MENU_ON_ACTIVATE: bool> {
     pub checkmark_checked: bool,
     pub submenu_label: String,
     pub submenu_child_label: String,
+    pub extra_submenu_child: bool,
     pub radio_selected: usize,
     pub include_extra_item: bool,
     pub include_separator: bool,
@@ -227,6 +228,7 @@ impl<const MENU_ON_ACTIVATE: bool> TestTray<MENU_ON_ACTIVATE> {
                 checkmark_checked: true,
                 submenu_label: "More".into(),
                 submenu_child_label: "Nested".into(),
+                extra_submenu_child: false,
                 radio_selected: 1,
                 include_extra_item: false,
                 include_separator: false,
@@ -386,18 +388,37 @@ impl<const MENU_ON_ACTIVATE: bool> ksni::Tray for TestTray<MENU_ON_ACTIVATE> {
             .into(),
             SubMenu {
                 label: self.submenu_label.clone(),
-                submenu: vec![StandardItem {
-                    label: self.submenu_child_label.clone(),
-                    activate: Box::new(|tray: &mut Self| {
-                        tray.events
-                            .lock()
-                            .unwrap()
-                            .menu_clicks
-                            .push("submenu-child".into());
-                    }),
-                    ..Default::default()
-                }
-                .into()],
+                submenu: {
+                    let mut children = vec![StandardItem {
+                        label: self.submenu_child_label.clone(),
+                        activate: Box::new(|tray: &mut Self| {
+                            tray.events
+                                .lock()
+                                .unwrap()
+                                .menu_clicks
+                                .push("submenu-child".into());
+                        }),
+                        ..Default::default()
+                    }
+                    .into()];
+                    if self.extra_submenu_child {
+                        children.push(
+                            StandardItem {
+                                label: "Nested extra".into(),
+                                activate: Box::new(|tray: &mut Self| {
+                                    tray.events
+                                        .lock()
+                                        .unwrap()
+                                        .menu_clicks
+                                        .push("submenu-extra".into());
+                                }),
+                                ..Default::default()
+                            }
+                            .into(),
+                        );
+                    }
+                    children
+                },
                 ..Default::default()
             }
             .into(),

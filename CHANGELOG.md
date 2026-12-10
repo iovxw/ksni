@@ -1,12 +1,18 @@
 # Unreleased
 
 ## Changed
+- zbus 6
 - The `async-io` feature has been replaced by `zruntime`, which is the new default runtime used by zbus
-- `tokio` and `zruntime` can now be enabled at the same time, the runtime is chosen at run time:
+- `tokio` and `zruntime` can now be enabled at the same time, selected at runtime:
   - Tokio when tokio is running, otherwise zruntime
+- Menu layout updates are now incremental: unchanged menu items keep their IDs, and `LayoutUpdated` is emitted for each parent whose children changed instead of invalidating the whole menu
+  - The old behavior was a workaround for some broken hosts, they are fixed now.
 
 ## Added
 - `accessible_desc` on `StandardItem`, `CheckmarkItem` and `SubMenu`, so screen readers can describe an item beyond its label
+
+## Fixed
+- Empty submenus now set `children-display = "submenu"`
 
 # 0.3.8 (2026-11-25)
 

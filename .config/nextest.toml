@@ -6,5 +6,5 @@ command = ["dbus-run-session", "--"]
 
 [[profile.default.scripts]]
 platform = { host = 'cfg(target_os = "linux")' }
-filter = 'kind(=test) and (binary(=tokio) or binary(=smol) or binary(=blocking))'
+filter = 'kind(=test) and (binary(=tokio) or binary(=zruntime) or binary(=blocking))'
 run-wrapper = "dbus-run-session"

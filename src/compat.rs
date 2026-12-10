@@ -1,18 +1,19 @@
-#[cfg(all(not(feature = "async-io"), not(feature = "tokio")))]
-compile_error!(r#"Either "tokio" (default) or "async-io" must be enabled."#);
-
-#[cfg(all(feature = "async-io", feature = "tokio"))]
-compile_error!(r#"Features "tokio" and "async-io" cannot be enabled at the same time."#);
+#[cfg(all(not(feature = "zruntime"), not(feature = "tokio")))]
+compile_error!(r#"Either "tokio" (default) or "zruntime" must be enabled."#);
 
 #[cfg(feature = "tokio")]
 mod tokio {
     use std::future::Future;
 
+    #[cfg(not(feature = "zruntime"))]
     pub use tokio::select;
     pub use tokio::sync::Mutex;
+    #[cfg(feature = "zruntime")]
+    pub use tokio::sync::MutexGuard;
+    #[cfg(not(feature = "zruntime"))]
     pub use tokio::task_local;
 
-    // remove the return value to compat with async-io
+    // remove the return value to compat with zruntime
     pub fn spawn<F>(future: F)
     where
         F: Future + Send + 'static,
@@ -21,7 +22,7 @@ mod tokio {
         tokio::spawn(future);
     }
 
-    #[cfg(feature = "blocking")]
+    #[cfg(all(feature = "blocking", not(feature = "zruntime")))]
     pub fn block_on<T>(future: impl Future<Output = T>) -> T {
         use std::sync::LazyLock;
         use tokio::runtime::Runtime;
@@ -34,88 +35,35 @@ mod tokio {
         RUNTIME.block_on(future)
     }
 
+    #[cfg(not(feature = "zruntime"))]
     pub mod mpsc {
         pub use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
     }
+    #[cfg(not(feature = "zruntime"))]
     pub mod oneshot {
         pub use tokio::sync::oneshot::{channel, Receiver, Sender};
     }
 }
-#[cfg(feature = "tokio")]
+#[cfg(all(feature = "tokio", not(feature = "zruntime")))]
 pub use tokio::*;
 
-#[cfg(all(feature = "async-io", not(feature = "tokio")))]
-mod async_io {
+#[cfg(feature = "zruntime")]
+mod zrt {
     use std::future::Future;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    use async_executor::Executor;
-    use std::sync::LazyLock;
 
     pub use task_local::task_local;
-
-    // Do NOT use async_lock::OnceCell instead
-    // the spawn method may be called in async context
-    // and async_lock::OnceCell::get_or_init_blocking may result in deadlocks
-    struct ExecutorState {
-        executor: Executor<'static>,
-        driver_running: AtomicBool,
-    }
-
-    struct DriverGuard {
-        state: &'static ExecutorState,
-    }
-
-    impl Drop for DriverGuard {
-        fn drop(&mut self) {
-            self.state.driver_running.store(false, Ordering::Release);
-            if !self.state.executor.is_empty() {
-                self.state.kick_driver();
-            }
-        }
-    }
-
-    impl ExecutorState {
-        fn get() -> &'static Self {
-            static STATE: LazyLock<ExecutorState> = LazyLock::new(|| ExecutorState {
-                executor: Executor::new(),
-                driver_running: AtomicBool::new(false),
-            });
-            &STATE
-        }
-
-        fn kick_driver(&'static self) {
-            if self
-                .driver_running
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_err()
-            {
-                return;
-            }
-
-            std::thread::spawn(move || {
-                let _guard = DriverGuard { state: self };
-                block_on(async {
-                    while !self.executor.is_empty() {
-                        self.executor.tick().await;
-                    }
-                })
-            });
-        }
-    }
-
-    pub use async_io::block_on;
-    pub use async_lock::Mutex;
+    #[cfg(all(feature = "blocking", not(feature = "tokio")))]
+    pub use zruntime::block_on;
+    pub use zruntime::lock::Mutex;
+    #[cfg(feature = "tokio")]
+    pub use zruntime::lock::MutexGuard;
 
     pub fn spawn<F>(future: F)
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let state = ExecutorState::get();
-        // Queue the task first so a freshly spawned driver never observes an empty executor.
-        state.executor.spawn(future).detach();
-        state.kick_driver();
+        zruntime::spawn(future).detach();
     }
 
     #[doc(hidden)]
@@ -170,145 +118,113 @@ mod async_io {
 
     pub mod oneshot {
         pub use futures_channel::oneshot::{channel, Receiver, Sender};
-        //    use std::future::Future;
-        //
-        //    pub use async_channel::Sender;
-        //    pub fn channel<T>() -> (
-        //        Sender<T>,
-        //        Receiver<T>,
-        //    ) {
-        //        // The concurrent-queue that used by async-channel has
-        //        // single-capacity optimization, performace is fine
-        //        let (tx, rx) = async_channel::bounded(1);
-        //        let rx = async move { rx.recv().await };
-        //        (tx, rx)
-        //    }
-        //    pub type Receiver<T> = impl Future<Output = Result<T, async_channel::RecvError>>;
+    }
+}
+#[cfg(all(feature = "zruntime", not(feature = "tokio")))]
+pub use zrt::*;
+
+// Both features can be enabled at once through Cargo feature unification. In that
+// case the runtime is chosen at run time: Tokio when a Tokio runtime is current,
+// zruntime otherwise. This matches how zbus 6 picks the runtime for a connection.
+#[cfg(all(feature = "tokio", feature = "zruntime"))]
+mod both {
+    use std::future::Future;
+    use std::ops::{Deref, DerefMut};
+
+    // These are runtime-agnostic, so just use the zrt implementations. Macros in
+    // particular cannot be selected at run time.
+    pub use super::zrt::{mpsc, oneshot, select, task_local};
+
+    fn tokio_running() -> bool {
+        tokio::runtime::Handle::try_current().is_ok()
     }
 
-    #[cfg(test)]
-    mod tests {
-        use std::sync::mpsc;
-        use std::time::{Duration, Instant};
+    pub fn spawn<F>(future: F)
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        if tokio_running() {
+            super::tokio::spawn(future);
+        } else {
+            super::zrt::spawn(future);
+        }
+    }
 
-        use super::*;
+    #[cfg(feature = "blocking")]
+    pub use zbus::block_on;
 
-        fn wait_until(timeout: Duration, condition: impl Fn() -> bool) {
-            let deadline = Instant::now() + timeout;
-            while Instant::now() < deadline {
-                if condition() {
-                    return;
-                }
-                std::thread::yield_now();
+    // The runtime can only be chosen when the lock is created: every user of one
+    // `Mutex` must share the same lock primitive. Both primitives keep working
+    // when awaited from another runtime, so a `Handle` can move between runtimes.
+    pub struct Mutex<T>(MutexInner<T>);
+
+    enum MutexInner<T> {
+        Tokio(super::tokio::Mutex<T>),
+        ZRuntime(super::zrt::Mutex<T>),
+    }
+
+    impl<T> Mutex<T> {
+        pub fn new(value: T) -> Self {
+            if tokio_running() {
+                Self(MutexInner::Tokio(super::tokio::Mutex::new(value)))
+            } else {
+                Self(MutexInner::ZRuntime(super::zrt::Mutex::new(value)))
             }
-            assert!(condition(), "timed out waiting for executor state change");
         }
 
-        #[test]
-        fn executor_driver_restarts_after_idle() {
-            let state = ExecutorState::get();
-
-            // Keep one task pending so the test can observe the driver start and stop cleanly.
-            let (started_tx, started_rx) = mpsc::channel();
-            let (finish_tx, finish_rx) = futures_channel::oneshot::channel();
-            let (done_tx, done_rx) = mpsc::channel();
-
-            spawn(async move {
-                let _ = started_tx.send(());
-                let _ = finish_rx.await;
-                let _ = done_tx.send(());
-            });
-
-            started_rx
-                .recv_timeout(Duration::from_secs(1))
-                .expect("first task should start");
-            wait_until(Duration::from_secs(1), || {
-                state.driver_running.load(Ordering::Acquire)
-            });
-
-            finish_tx
-                .send(())
-                .expect("first task should still be pending");
-            done_rx
-                .recv_timeout(Duration::from_secs(1))
-                .expect("first task should complete");
-            wait_until(Duration::from_secs(1), || {
-                !state.driver_running.load(Ordering::Acquire) && state.executor.is_empty()
-            });
-
-            let (restart_started_tx, restart_started_rx) = mpsc::channel();
-            let (restart_finish_tx, restart_finish_rx) = futures_channel::oneshot::channel();
-            let (restart_done_tx, restart_done_rx) = mpsc::channel();
-
-            spawn(async move {
-                let _ = restart_started_tx.send(());
-                let _ = restart_finish_rx.await;
-                let _ = restart_done_tx.send(());
-            });
-
-            restart_started_rx
-                .recv_timeout(Duration::from_secs(1))
-                .expect("second task should start");
-            wait_until(Duration::from_secs(1), || {
-                state.driver_running.load(Ordering::Acquire)
-            });
-
-            restart_finish_tx
-                .send(())
-                .expect("second task should still be pending");
-            restart_done_rx
-                .recv_timeout(Duration::from_secs(1))
-                .expect("second task should complete");
-            wait_until(Duration::from_secs(1), || {
-                !state.driver_running.load(Ordering::Acquire) && state.executor.is_empty()
-            });
+        pub async fn lock(&self) -> MutexGuard<'_, T> {
+            match &self.0 {
+                MutexInner::Tokio(mutex) => MutexGuard(MutexGuardInner::Tokio(mutex.lock().await)),
+                MutexInner::ZRuntime(mutex) => {
+                    MutexGuard(MutexGuardInner::ZRuntime(mutex.lock().await))
+                }
+            }
         }
+    }
 
-        #[test]
-        fn executor_driver_recovers_after_task_panic() {
-            let hook = std::panic::take_hook();
-            std::panic::set_hook(Box::new(|_| {}));
+    pub struct MutexGuard<'a, T>(MutexGuardInner<'a, T>);
 
-            let state = ExecutorState::get();
-            // A panicking task should not leave the driver marked as permanently running.
-            spawn(async move {
-                panic!("boom");
-            });
+    enum MutexGuardInner<'a, T> {
+        Tokio(super::tokio::MutexGuard<'a, T>),
+        ZRuntime(super::zrt::MutexGuard<'a, T>),
+    }
 
-            wait_until(Duration::from_secs(1), || {
-                !state.driver_running.load(Ordering::Acquire) && state.executor.is_empty()
-            });
+    impl<T> Deref for MutexGuard<'_, T> {
+        type Target = T;
 
-            let (started_tx, started_rx) = mpsc::channel();
-            let (finish_tx, finish_rx) = futures_channel::oneshot::channel();
-            let (done_tx, done_rx) = mpsc::channel();
+        fn deref(&self) -> &Self::Target {
+            match &self.0 {
+                MutexGuardInner::Tokio(guard) => &**guard,
+                MutexGuardInner::ZRuntime(guard) => &**guard,
+            }
+        }
+    }
 
-            spawn(async move {
-                let _ = started_tx.send(());
-                let _ = finish_rx.await;
-                let _ = done_tx.send(());
-            });
-
-            started_rx
-                .recv_timeout(Duration::from_secs(1))
-                .expect("task after panic should start");
-            wait_until(Duration::from_secs(1), || {
-                state.driver_running.load(Ordering::Acquire)
-            });
-
-            finish_tx
-                .send(())
-                .expect("task after panic should still be pending");
-            done_rx
-                .recv_timeout(Duration::from_secs(1))
-                .expect("task after panic should complete");
-            wait_until(Duration::from_secs(1), || {
-                !state.driver_running.load(Ordering::Acquire) && state.executor.is_empty()
-            });
-
-            std::panic::set_hook(hook);
+    impl<T> DerefMut for MutexGuard<'_, T> {
+        fn deref_mut(&mut self) -> &mut Self::Target {
+            match &mut self.0 {
+                MutexGuardInner::Tokio(guard) => &mut **guard,
+                MutexGuardInner::ZRuntime(guard) => &mut **guard,
+            }
         }
     }
 }
-#[cfg(all(feature = "async-io", not(feature = "tokio")))]
-pub use async_io::*;
+#[cfg(all(feature = "tokio", feature = "zruntime"))]
+pub use both::*;
+
+#[cfg(all(test, feature = "zruntime"))]
+macro_rules! zruntime_test {
+    (
+        $(#[$meta:meta])*
+        async fn $name:ident() $body:block
+    ) => {
+        $(#[$meta])*
+        #[test]
+        fn $name() {
+            zruntime::block_on(async move $body)
+        }
+    };
+}
+#[cfg(all(test, feature = "zruntime"))]
+pub(crate) use zruntime_test;

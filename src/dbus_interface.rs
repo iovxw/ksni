@@ -7,8 +7,8 @@ use arc_swap::ArcSwapOption;
 use crossbeam_queue::SegQueue;
 use serde::Serialize;
 use zbus::names::InterfaceName;
-use zbus::zvariant::{self, ObjectPath, OwnedValue, Type, Value};
 use zbus::{object_server::SignalEmitter, Connection};
+use zbus::{ObjectPath, OwnedVariant, Type, Variant};
 
 use crate::compat::task_local;
 use crate::service::{Service, State};
@@ -158,35 +158,117 @@ impl<T> StatusNotifierItem<T> {
     }
 }
 
-#[zbus::interface(name = "org.kde.StatusNotifierItem")]
-impl<T: Tray> StatusNotifierItem<T> {
+/// The `org.kde.StatusNotifierItem` interface without the `Activate` method.
+///
+/// Used when [`Tray::MENU_ON_ACTIVATE`](crate::Tray::MENU_ON_ACTIVATE) is set.
+/// The GNOME AppIndicator extension ignores `ItemIsMenu` and instead checks the
+/// introspection data for an `Activate` method; when it exists, every click
+/// waits out the double-click interval before opening the menu.
+///
+/// Hosts that call `Activate` anyway (KDE Plasma < 6.4) get `UnknownMethod`,
+/// which is required for `ItemIsMenu` to work correctly.
+///
+/// https://github.com/ubuntu/gnome-shell-extension-appindicator/blob/557dbddc8d469d1aaa302e6cf70600855dd767d1/appIndicator.js#L803
+/// https://github.com/KDE/plasma-workspace/blob/4a98130f76bcae4211d3f9b10e4a7b760613ffc6/applets/systemtray/package/contents/ui/items/StatusNotifierItem.qml#L44-L57
+/// https://invent.kde.org/plasma/plasma-workspace/-/merge_requests/5332
+pub struct MenuOnlyStatusNotifierItem<T>(Service<T>);
+
+impl<T> MenuOnlyStatusNotifierItem<T> {
+    pub fn new(service: Service<T>) -> Self {
+        Self(service)
+    }
+}
+
+// zbus's `#[zbus::interface]` reads the impl members at expansion time and
+// generates the `Interface` implementation. However it does not support
+// member-level `#[cfg]`: with the feature disabled, generated code still
+// reference cfg'd-out property getters or signal trait methods, producing
+// E0599/E0046. So we can not do this:
+//
+//     #[zbus::interface(name = "org.kde.StatusNotifierItem")]
+//     impl<T: Tray> StatusNotifierItem<T> {
+//         #[cfg(feature = "ayatana")]
+//         #[zbus(property)]
+//         fn icon_accessible_desc(&self) -> zbus::fdo::Result<String> {
+//             Ok(String::new())
+//         }
+//     }
+//
+// There is a second constraint: macro expansion order. `#[zbus::interface]`
+// expands before macros nested inside the impl. If we created an empty impl
+// and tried to add methods from other macros later, zbus would only see
+// `ImplItem::Macro` ↓
+//
+//     #[zbus::interface(name = "org.kde.StatusNotifierItem")]
+//     impl<T: Tray> StatusNotifierItem<T> {
+//         common_members!();
+//         ayatana_members!();
+//     }
+//
+// Instead, the final impl carrying `#[zbus::interface]` must be generated
+// with all members already present as literal tokens. So the macros become
+// a little bit complex, but put it simply:
+//
+// `compose!(member1, member2, header)`
+// turning the generated header/member macros into the equivalent of
+// `header { $(member1)* $(member2)* }`
+//
+// BTW: Generating a macro requires emitting literal `$` tokens (for example
+// `$next` or `$($acc)*`), but `$` starts a metavariable in a macro transcriber.
+// We use the stable "dollar trick": generators take a `$d:tt` argument and the
+// caller passes a literal `$`. Thus `$d next` becomes `$next` and
+// `$d($d acc:tt)*` becomes `$($acc:tt)*` in the generated macro. (`$$`
+// escaping is unstable and cannot be used here.)
+macro_rules! compose {
+    ($first:ident $(, $rest:ident)*) => {
+        $first! { [$($rest),*] }
+    };
+}
+
+// ```text
+// ([$next $(, $rest)*] $($acc)*) => {
+//     $next! { [$($rest),*] $($acc)* <members> }
+// }
+// ```
+macro_rules! define_members {
+    ($d:tt, $name:ident, { $($members:tt)* }) => {
+        macro_rules! $name {
+            ([$d next:ident $d(, $d rest:ident)*] $d($d acc:tt)*) => {
+                $d next! {
+                    [$d($d rest),*]
+                    $d($d acc)*
+                    $($members)*
+                }
+            };
+        }
+    };
+}
+
+// ```text
+// ([] $($members)*) => {
+//     <header> {
+//         $($members)*
+//     }
+// }
+// ```
+macro_rules! define_header {
+    ($d:tt, $name:ident, { $($header:tt)* }) => {
+        macro_rules! $name {
+            ([] $d($d members:tt)*) => {
+                $($header)* {
+                    $d($d members)*
+                }
+            };
+        }
+    };
+}
+
+define_members!($, common_members, {
     // show a self rendered menu, not supported by ksni
     fn context_menu(&self, _x: i32, _y: i32) -> zbus::fdo::Result<()> {
         Err(zbus::fdo::Error::UnknownMethod(
             "Not supported, please use `menu`".into(),
         ))
-    }
-
-    async fn activate(
-        &self,
-        #[zbus(connection)] conn: &Connection,
-        x: i32,
-        y: i32,
-    ) -> zbus::fdo::Result<()> {
-        if T::MENU_ON_ACTIVATE {
-            // a UnknownMethod is required to make ItemIsMenu work on GNOME
-            // https://github.com/ubuntu/gnome-shell-extension-appindicator/blob/557dbddc8d469d1aaa302e6cf70600855dd767d1/appIndicator.js#L803
-            // KDE Plasma < 6.4 also relies on this behavior
-            // https://github.com/KDE/plasma-workspace/blob/4a98130f76bcae4211d3f9b10e4a7b760613ffc6/applets/systemtray/package/contents/ui/items/StatusNotifierItem.qml#L44-L57
-            // KDE Plasma >= 6.4 won't call activate if ItemIsMenu is true, so we can keep this workaround
-            // https://invent.kde.org/plasma/plasma-workspace/-/merge_requests/5332
-            Err(zbus::fdo::Error::UnknownMethod("ItemIsMenu".into()))
-        } else {
-            self.0
-                .lock_state(true, async |state| state.call_activate(conn, x, y).await)
-                .await;
-            Ok(())
-        }
     }
 
     async fn secondary_activate(
@@ -264,14 +346,6 @@ impl<T: Tray> StatusNotifierItem<T> {
         Ok(self
             .0
             .lock_state(false, async |state| state.get_title())
-            .await)
-    }
-
-    #[zbus(property)]
-    async fn x_ayatana_label(&self) -> zbus::fdo::Result<String> {
-        Ok(self
-            .0
-            .lock_state(false, async |state| state.get_x_ayatana_label())
             .await)
     }
 
@@ -401,22 +475,118 @@ impl<T: Tray> StatusNotifierItem<T> {
         ctxt: &SignalEmitter<'_>,
         icon_theme_path: &str,
     ) -> zbus::Result<()>;
-}
+});
+
+define_members!($, activate_method, {
+    async fn activate(
+        &self,
+        #[zbus(connection)] conn: &Connection,
+        x: i32,
+        y: i32,
+    ) -> zbus::fdo::Result<()> {
+        self.0
+            .lock_state(true, async |state| state.call_activate(conn, x, y).await)
+            .await;
+        Ok(())
+    }
+});
+
+#[cfg(feature = "ayatana")]
+define_members!($, ayatana_members, {
+    #[zbus(property)]
+    async fn icon_accessible_desc(&self) -> zbus::fdo::Result<String> {
+        Ok(self
+            .0
+            .lock_state(false, async |state| state.get_icon_accessible_desc())
+            .await)
+    }
+
+    #[zbus(property)]
+    async fn attention_accessible_desc(&self) -> zbus::fdo::Result<String> {
+        Ok(self
+            .0
+            .lock_state(false, async |state| {
+                state.get_attention_accessible_desc()
+            })
+            .await)
+    }
+
+    #[zbus(property)]
+    async fn x_ayatana_label(&self) -> zbus::fdo::Result<String> {
+        Ok(self
+            .0
+            .lock_state(false, async |state| state.get_x_ayatana_label())
+            .await)
+    }
+
+    #[zbus(property)]
+    async fn x_ayatana_label_guide(&self) -> zbus::fdo::Result<String> {
+        Ok(self
+            .0
+            .lock_state(false, async |state| state.get_x_ayatana_label_guide())
+            .await)
+    }
+
+    #[zbus(property)]
+    async fn x_ayatana_ordering_index(&self) -> zbus::fdo::Result<u32> {
+        Ok(self
+            .0
+            .lock_state(false, async |state| state.get_x_ayatana_ordering_index())
+            .await)
+    }
+
+    #[zbus(signal)]
+    pub async fn x_ayatana_new_label(
+        ctxt: &SignalEmitter<'_>,
+        label: &str,
+        guide: &str,
+    ) -> zbus::Result<()>;
+});
+
+define_header!($, impl_for_sni, {
+    #[zbus::interface(name = "org.kde.StatusNotifierItem")]
+    impl<T: Tray> StatusNotifierItem<T>
+});
+
+define_header!($, impl_for_menu_only_sni, {
+    // Allow dead_code because `update_properties` emits signals through
+    // `StatusNotifierItem`, so this identical copy of the signal methods is unused.
+    #[allow(dead_code)]
+    #[zbus::interface(name = "org.kde.StatusNotifierItem")]
+    impl<T: Tray> MenuOnlyStatusNotifierItem<T>
+});
+
+#[cfg(feature = "ayatana")]
+compose!(
+    common_members,
+    activate_method,
+    ayatana_members,
+    impl_for_sni
+);
+
+#[cfg(not(feature = "ayatana"))]
+compose!(common_members, activate_method, impl_for_sni);
+
+#[cfg(feature = "ayatana")]
+compose!(common_members, ayatana_members, impl_for_menu_only_sni);
+
+#[cfg(not(feature = "ayatana"))]
+compose!(common_members, impl_for_menu_only_sni);
 
 #[derive(Debug, Default, Type, Serialize, PartialEq)]
 pub struct Layout {
     pub id: i32,
-    pub properties: HashMap<Cow<'static, str>, OwnedValue>,
-    // The construction of OwnedValue is recursive
+    pub properties: HashMap<Cow<'static, str>, OwnedVariant>,
+    // The construction of OwnedVariant is recursive
     // which may overflow menu with very depth submenu
-    // so we use Value<'static> here
-    pub children: Vec<Value<'static>>,
+    // so we use Variant<'static> here
+    pub children: Vec<Variant<'static>>,
 }
 
-impl TryFrom<Value<'static>> for Layout {
-    type Error = zvariant::Error;
-    fn try_from(value: Value<'static>) -> zvariant::Result<Self> {
-        let mut fields = zvariant::Structure::try_from(value)?.into_fields();
+impl TryFrom<Variant<'static>> for Layout {
+    type Error = zbus::Error;
+    fn try_from(value: Variant<'static>) -> zbus::Result<Self> {
+        let mut fields = zbus::Structure::try_from(value)?.into_fields();
         Ok(Self {
             id: fields.remove(0).downcast()?,
             properties: fields.remove(0).downcast::<ItemPropsValueHelper>()?.0,
@@ -425,17 +595,17 @@ impl TryFrom<Value<'static>> for Layout {
     }
 }
 
-impl TryFrom<OwnedValue> for Layout {
-    type Error = zvariant::Error;
-    fn try_from(value: OwnedValue) -> zvariant::Result<Self> {
-        <Self as TryFrom<Value<'static>>>::try_from(value.into())
+impl TryFrom<OwnedVariant> for Layout {
+    type Error = zbus::Error;
+    fn try_from(value: OwnedVariant) -> zbus::Result<Self> {
+        <Self as TryFrom<Variant<'static>>>::try_from(value.into())
     }
 }
 
-impl<'a> From<Layout> for Value<'a> {
+impl<'a> From<Layout> for Variant<'a> {
     fn from(s: Layout) -> Self {
-        Value::from(
-            zvariant::StructureBuilder::new()
+        Variant::from(
+            zbus::Structure::builder()
                 .add_field(s.id)
                 .add_field(s.properties)
                 .add_field(s.children)
@@ -445,28 +615,32 @@ impl<'a> From<Layout> for Value<'a> {
     }
 }
 
-impl From<Layout> for OwnedValue {
+impl From<Layout> for OwnedVariant {
     fn from(s: Layout) -> Self {
-        Value::from(s)
+        Variant::from(s)
             .try_into_owned()
             .expect("Layout should not contains any fd")
     }
 }
 
-/// FIXME: remove this after `From<zbus::zvariant::Value<'_>>` is implemented for `Cow<'_, str>`
-struct ItemPropsValueHelper(HashMap<Cow<'static, str>, OwnedValue>);
+/// FIXME: remove this after `From<zbus::Variant<'_>>` is implemented for `Cow<'_, str>`
+struct ItemPropsValueHelper(HashMap<Cow<'static, str>, OwnedVariant>);
 
-impl<'a> TryFrom<Value<'a>> for ItemPropsValueHelper {
-    type Error = zvariant::Error;
+impl<'a> TryFrom<Variant<'a>> for ItemPropsValueHelper {
+    type Error = zbus::Error;
 
-    fn try_from(value: Value<'a>) -> Result<Self, Self::Error> {
-        if let Value::Dict(v) = value {
+    fn try_from(value: Variant<'a>) -> Result<Self, Self::Error> {
+        if let Variant::Dict(v) = value {
             v.into_iter()
                 .map(|(key, value)| {
-                    let key = String::try_from(if let Value::Value(v) = key { *v } else { key })
-                        .map(Into::into)?;
+                    let key = String::try_from(if let Variant::Variant(v) = key {
+                        *v
+                    } else {
+                        key
+                    })
+                    .map(Into::into)?;
 
-                    let value = OwnedValue::try_from(if let Value::Value(v) = value {
+                    let value = OwnedVariant::try_from(if let Variant::Variant(v) = value {
                         *v
                     } else {
                         value
@@ -474,7 +648,7 @@ impl<'a> TryFrom<Value<'a>> for ItemPropsValueHelper {
 
                     Ok((key, value))
                 })
-                .collect::<Result<HashMap<Cow<'static, str>, OwnedValue>, _>>()
+                .collect::<Result<HashMap<Cow<'static, str>, OwnedVariant>, _>>()
                 .map(ItemPropsValueHelper)
         } else {
             Err(Self::Error::IncorrectType)
@@ -520,7 +694,7 @@ impl<T: Tray> DbusMenu<T> {
         &self,
         ids: Vec<i32>,
         property_names: Vec<String>,
-    ) -> zbus::fdo::Result<Vec<(i32, HashMap<Cow<'static, str>, OwnedValue>)>> {
+    ) -> zbus::fdo::Result<Vec<(i32, HashMap<Cow<'static, str>, OwnedVariant>)>> {
         self.0
             .lock_state(false, async |state| {
                 if ids.is_empty() {
@@ -539,7 +713,7 @@ impl<T: Tray> DbusMenu<T> {
             .await
     }
 
-    async fn get_property(&self, id: i32, name: String) -> zbus::fdo::Result<OwnedValue> {
+    async fn get_property(&self, id: i32, name: String) -> zbus::fdo::Result<OwnedVariant> {
         self.0
             .lock_state(false, async |state| {
                 state
@@ -559,7 +733,7 @@ impl<T: Tray> DbusMenu<T> {
         #[zbus(connection)] conn: &Connection,
         id: i32,
         event_id: String,
-        data: OwnedValue,
+        data: OwnedVariant,
         timestamp: u32,
     ) -> zbus::fdo::Result<()> {
         self.0
@@ -578,7 +752,7 @@ impl<T: Tray> DbusMenu<T> {
     async fn event_group(
         &self,
         #[zbus(connection)] conn: &Connection,
-        events: Vec<(i32, String, OwnedValue, u32)>,
+        events: Vec<(i32, String, OwnedVariant, u32)>,
     ) -> zbus::fdo::Result<Vec<i32>> {
         if events.is_empty() {
             return Err(zbus::fdo::Error::InvalidArgs("Empty events".into()));
@@ -705,7 +879,7 @@ impl<T: Tray> DbusMenu<T> {
     #[zbus(signal)]
     pub async fn items_properties_updated(
         ctxt: &SignalEmitter<'_>,
-        updated_props: Vec<(i32, HashMap<Cow<'static, str>, OwnedValue>)>,
+        updated_props: Vec<(i32, HashMap<Cow<'static, str>, OwnedVariant>)>,
         removed_props: Vec<(i32, Vec<Cow<'static, str>>)>,
     ) -> zbus::Result<()>;
 
@@ -732,17 +906,17 @@ impl<T: Tray> DbusMenu<T> {
 /// The grace period is exercised by directly manipulating the event timestamp,
 /// because a real D-Bus round trip can not reliably land on either side of a
 /// 20ms boundary.
-#[cfg(all(test, any(feature = "tokio", feature = "async-io")))]
+#[cfg(all(test, any(feature = "tokio", feature = "zruntime")))]
 mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    #[cfg(feature = "async-io")]
+    #[cfg(feature = "zruntime")]
     use macro_rules_attribute::apply;
-    #[cfg(feature = "async-io")]
-    use smol_macros::test;
 
     use super::{Context, StatusNotifierItem, TokenState, TOKEN_MAX_AGE};
+    #[cfg(feature = "zruntime")]
+    use crate::compat::zruntime_test;
     use crate::service::Service;
     use crate::Tray;
 
@@ -777,8 +951,8 @@ mod tests {
         );
     }
 
-    #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn current_event_token_before_during_and_after_event() {
         let service = service();
         let ctx = service.context.clone();
@@ -809,8 +983,8 @@ mod tests {
         assert_eq!(crate::current_xdg_activation_token(), None);
     }
 
-    #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn waiting_event_reports_no_token() {
         let service = service();
         let ctx = service.context.clone();
@@ -832,8 +1006,8 @@ mod tests {
         assert_eq!(public, None);
     }
 
-    #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn retrieve_token_is_waiting_when_queue_is_empty() {
         let ctx = Context::new();
         let before = Instant::now();
@@ -843,8 +1017,8 @@ mod tests {
         }
     }
 
-    #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn retrieve_token_pops_fifo() {
         let ctx = Context::new();
         ctx.pending_tokens.push((Instant::now(), "first".into()));
@@ -861,8 +1035,8 @@ mod tests {
         assert!(matches!(ctx.retrieve_token().await, TokenState::Waiting(_)));
     }
 
-    #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn retrieve_token_discards_expired_token() {
         let ctx = Context::new();
         ctx.pending_tokens.push((
@@ -873,8 +1047,8 @@ mod tests {
         assert!(matches!(ctx.retrieve_token().await, TokenState::Waiting(_)));
     }
 
-    #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn retrieve_token_skips_expired_token_and_returns_fresh_one() {
         let ctx = Context::new();
         ctx.pending_tokens.push((
@@ -891,8 +1065,8 @@ mod tests {
 
     /// A token sent before any event is delivered to the next event, and is not
     /// visible anymore once that event finished.
-    #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn advance_token_is_delivered_to_next_event() {
         let service = service();
         let sni = StatusNotifierItem::new(service.clone());
@@ -907,8 +1081,8 @@ mod tests {
         assert_eq!(service.context.current_event_token(), None);
     }
 
-    #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn event_without_token_reports_none() {
         let service = service();
         let seen = service
@@ -919,8 +1093,8 @@ mod tests {
 
     /// Queued tokens are consumed in order, and tokens older than the maximum
     /// age are discarded so they do not block newer ones.
-    #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn queued_tokens_are_fifo_and_expire() {
         let service = service();
         let sni = StatusNotifierItem::new(service.clone());
@@ -948,8 +1122,8 @@ mod tests {
     }
 
     /// Events that can not open a window must not steal a queued token.
-    #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn event_without_window_does_not_consume_token() {
         let service = service();
         let sni = StatusNotifierItem::new(service.clone());
@@ -967,8 +1141,8 @@ mod tests {
 
     /// A token arriving while the event is running belongs to it when it is
     /// delivered within the grace period.
-    #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn late_token_within_grace_belongs_to_running_event() {
         let service = service();
         let sni = StatusNotifierItem::new(service.clone());
@@ -995,8 +1169,8 @@ mod tests {
 
     /// A token arriving after the grace period belongs to the next event, and
     /// the running event is left without a token.
-    #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn late_token_beyond_grace_is_queued_for_next_event() {
         let service = service();
         let sni = StatusNotifierItem::new(service.clone());
@@ -1022,8 +1196,8 @@ mod tests {
 
     /// A token must not overwrite the token of an event that already has one;
     /// it goes to the next event instead.
-    #[cfg_attr(feature = "tokio", tokio::test)]
-    #[cfg_attr(feature = "async-io", apply(test!))]
+    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn token_does_not_override_event_that_already_has_token() {
         let service = service();
         let sni = StatusNotifierItem::new(service.clone());

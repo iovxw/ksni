@@ -1,3 +1,30 @@
+# Unreleased
+
+## Changed
+- The `async-io` feature has been replaced by `zruntime`, which is the new default runtime used by zbus
+- `tokio` and `zruntime` can now be enabled at the same time, the runtime is chosen at run time:
+  - Tokio when tokio is running, otherwise zruntime
+
+## Added
+- `accessible_desc` on `StandardItem`, `CheckmarkItem` and `SubMenu`, so screen readers can describe an item beyond its label
+
+# 0.3.8 (2026-11-25)
+
+## Added
+- `ayatana` feature, support for the Ayatana StatusNotifierItem extension properties:
+  - `Tray::icon_accessible_desc`
+  - `Tray::attention_accessible_desc`
+  - `Tray::x_ayatana_label` (#42) by @HEXDude
+  - `Tray::x_ayatana_label_guide`
+  - `Tray::x_ayatana_ordering_index`
+- Emit the non-standard `NewIconThemePath` signal when `Tray::icon_theme_path` changes
+- `examples/ayatana.rs`
+
+> NOTE: When using Snap, the `ayatana` feature requires snapd >= 2.78.
+
+## Fixed
+- Remove gnome-shell-extension-appindicator's click delay for menu-only trays (`Tray::MENU_ON_ACTIVATE`) (#41) by @bmisiak
+
 # 0.3.7 (2026-10-20)
 
 ## Added

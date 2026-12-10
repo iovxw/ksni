@@ -1,9 +1,9 @@
 [package]
 name = "ksni"
-version = "0.3.7"
+version = "0.3.8"
 authors = ["iovxw <iovxw@outlook.com>"]
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.89"
 description = """
 A Rust implementation of the KDE/freedesktop StatusNotifierItem specification
 """
@@ -15,17 +15,15 @@ exclude = ["reference/", "spec/"]
 
 [features]
 default = ["tokio"]
+ayatana = []
 blocking = []
 node = []
 tokio = ["dep:tokio", "zbus/tokio"]
-async-io = [
-    "dep:async-io",
-    "dep:async-lock",
-    "dep:async-executor",
-    "dep:futures-lite",
+zruntime = [
+    "dep:zruntime",
     "dep:futures-channel",
     "dep:task-local",
-    "zbus/async-io",
+    "zbus/default-rt",
 ]
 
 [dependencies]
@@ -33,24 +31,23 @@ arc-swap = "1"
 crossbeam-queue = "0.3"
 pastey = "0.2"
 futures-util = "0.3"
-zbus = { version = "5", default-features = false }
+zbus = { version = "6", default-features = false, features = ["proxy", "service"] }
 serde = { version = "1", features = ["derive"] }
 
 tokio = { version = "1", features = ["rt", "macros"], optional = true }
 
-async-io = { version = "2", optional = true }
-async-lock = { version = "3", optional = true }
-async-executor = { version = "1", optional = true }
-futures-lite = { version = "2", optional = true }
+zruntime = { version = "0.2", default-features = false, features = ["runtime", "helper", "lock", "unblock"], optional = true }
 futures-channel = { version = "0.3", optional = true }
 task-local = { version = "0.1", optional = true }
 
 [dev-dependencies]
-smol = "2"
-smol-macros = "0.1"
+# zbus 5's tokio feature switched on `process` and `rt-multi-thread` for us;
+# zbus 6 does not.
+tokio = { version = "1", features = ["process", "rt-multi-thread"] }
+futures-executor = "0.3"
 macro_rules_attribute = "0.2"
 image = "0.25"
-zbus = { version = "5", default-features = false, features = ["blocking-api"] }
+zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
 ashpd = { version = "0.14", default-features = false, features = ["async-io"]}
 chrono = "0.4"
 gtk4 = "0.11"
@@ -60,9 +57,13 @@ name = "async"
 required-features = ["tokio"]
 doc-scrape-examples = true
 [[example]]
-name = "async_smol"
-required-features = ["async-io"]
+name = "async_zruntime"
+required-features = ["zruntime"]
 doc-scrape-examples = false
+[[example]]
+name = "ayatana"
+required-features = ["tokio", "ayatana"]
+doc-scrape-examples = true
 [[example]]
 name = "blocking"
 required-features = ["blocking"]
@@ -88,11 +89,11 @@ doc-scrape-examples = true
 name = "tokio"
 required-features = ["tokio"]
 [[test]]
-name = "smol"
-required-features = ["async-io"]
+name = "zruntime"
+required-features = ["zruntime"]
 [[test]]
 name = "blocking"
 required-features = ["blocking"]
 
 [package.metadata.docs.rs]
-features = ["blocking", "node"]
+features = ["blocking", "node", "ayatana"]

@@ -6,9 +6,11 @@ use ksni::menu::{
     CheckmarkItem, Disposition, RadioGroup, RadioItem, StandardItem, SubMenu, TextDirection,
 };
 use ksni::{Category, Icon, MenuItem, Status, ToolTip};
-use zbus::blocking::{connection, Connection, Proxy};
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+pub mod blocking_zbus;
+
+use blocking_zbus::{connection, Connection, Proxy};
 use zbus::Message;
+use zbus::{OwnedObjectPath, OwnedVariant};
 
 pub const WATCHER_NAME: &str = "org.kde.StatusNotifierWatcher";
 pub const WATCHER_PATH: &str = "/StatusNotifierWatcher";
@@ -19,6 +21,17 @@ pub const MENU_PATH: &str = "/MenuBar";
 pub const MENU_INTERFACE: &str = "com.canonical.dbusmenu";
 pub const PROPERTIES_INTERFACE: &str = "org.freedesktop.DBus.Properties";
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The Ayatana extension properties of `org.kde.StatusNotifierItem`.
+pub const AYATANA_PROPERTIES: [&str; 5] = [
+    "IconAccessibleDesc",
+    "AttentionAccessibleDesc",
+    "XAyatanaLabel",
+    "XAyatanaLabelGuide",
+    "XAyatanaOrderingIndex",
+];
+/// The Ayatana extension signal emitted when the label or its guide changes.
+pub const AYATANA_NEW_LABEL_SIGNAL: &str = "XAyatanaNewLabel";
 
 macro_rules! repetition_utils {
     (@count $($tokens:tt),*) => {{
@@ -36,7 +49,7 @@ macro_rules! properties {
             const { $crate::common::repetition_utils!(@count $($key),*) }
         );
         $(
-            let value = zbus::zvariant::Value::from($value).try_into_owned().unwrap();
+            let value = zbus::Variant::from($value).try_into_owned().unwrap();
             map.insert($key.into(), value);
         )*
         map
@@ -139,6 +152,16 @@ pub struct TestTray<const MENU_ON_ACTIVATE: bool> {
     pub attention_movie_name: String,
     pub tool_tip: ToolTip,
     pub text_direction: TextDirection,
+    #[cfg(feature = "ayatana")]
+    pub icon_accessible_desc: String,
+    #[cfg(feature = "ayatana")]
+    pub attention_accessible_desc: String,
+    #[cfg(feature = "ayatana")]
+    pub x_ayatana_label: String,
+    #[cfg(feature = "ayatana")]
+    pub x_ayatana_label_guide: String,
+    #[cfg(feature = "ayatana")]
+    pub x_ayatana_ordering_index: u32,
     pub standard_label: String,
     pub standard_enabled: bool,
     pub standard_visible: bool,
@@ -183,6 +206,16 @@ impl<const MENU_ON_ACTIVATE: bool> TestTray<MENU_ON_ACTIVATE> {
                     description: "Tooltip description".into(),
                 },
                 text_direction: TextDirection::LeftToRight,
+                #[cfg(feature = "ayatana")]
+                icon_accessible_desc: String::new(),
+                #[cfg(feature = "ayatana")]
+                attention_accessible_desc: String::new(),
+                #[cfg(feature = "ayatana")]
+                x_ayatana_label: String::new(),
+                #[cfg(feature = "ayatana")]
+                x_ayatana_label_guide: String::new(),
+                #[cfg(feature = "ayatana")]
+                x_ayatana_ordering_index: 0,
                 standard_label: "Open".into(),
                 standard_enabled: true,
                 standard_visible: true,
@@ -291,10 +324,38 @@ impl<const MENU_ON_ACTIVATE: bool> ksni::Tray for TestTray<MENU_ON_ACTIVATE> {
         self.text_direction
     }
 
+    #[cfg(feature = "ayatana")]
+    fn icon_accessible_desc(&self) -> String {
+        self.icon_accessible_desc.clone()
+    }
+
+    #[cfg(feature = "ayatana")]
+    fn attention_accessible_desc(&self) -> String {
+        self.attention_accessible_desc.clone()
+    }
+
+    #[cfg(feature = "ayatana")]
+    fn x_ayatana_label(&self) -> String {
+        self.x_ayatana_label.clone()
+    }
+
+    #[cfg(feature = "ayatana")]
+    fn x_ayatana_label_guide(&self) -> String {
+        self.x_ayatana_label_guide.clone()
+    }
+
+    #[cfg(feature = "ayatana")]
+    fn x_ayatana_ordering_index(&self) -> u32 {
+        self.x_ayatana_ordering_index
+    }
+
     fn menu(&self) -> Vec<MenuItem<Self>> {
         let mut items = vec![
             StandardItem {
                 label: self.standard_label.clone(),
+                // Empty sends no `accessible-desc`: the protocol tests' property
+                // lists stay exactly as they were.
+                accessible_desc: String::new(),
                 enabled: self.standard_enabled,
                 visible: self.standard_visible,
                 icon_name: self.standard_icon_name.clone(),
@@ -413,12 +474,12 @@ fn icon(seed: u8) -> Icon {
     }
 }
 
-pub type LayoutTuple = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
+pub type LayoutTuple = (i32, HashMap<String, OwnedVariant>, Vec<OwnedVariant>);
 
 #[derive(Clone, Debug)]
 pub struct LayoutNode {
     pub id: i32,
-    pub properties: HashMap<String, OwnedValue>,
+    pub properties: HashMap<String, OwnedVariant>,
     pub children: Vec<LayoutNode>,
 }
 
@@ -430,7 +491,7 @@ pub fn decode_layout(layout: LayoutTuple) -> LayoutNode {
     }
 }
 
-pub fn layout_from_value(value: OwnedValue) -> LayoutNode {
+pub fn layout_from_value(value: OwnedVariant) -> LayoutNode {
     let layout: LayoutTuple = value
         .try_into()
         .expect("value should decode into a layout tuple");
@@ -455,7 +516,6 @@ pub fn find_layout_by_label<'a>(layout: &'a LayoutNode, label: &str) -> Option<&
 
 pub fn session_connection() -> Connection {
     connection::Builder::session()
-        .expect("session bus builder should be available")
         .method_timeout(DEFAULT_TIMEOUT)
         .build()
         .expect("session bus connection should be available")
@@ -573,7 +633,7 @@ pub fn spawn_filtered_signal_waiter(
 
 pub fn message_body<T>(message: Message) -> T
 where
-    T: serde::de::DeserializeOwned + zbus::zvariant::Type,
+    T: serde::de::DeserializeOwned + zbus::Type,
 {
     message
         .body()
@@ -593,6 +653,142 @@ pub fn mutate_sni_properties(tray: &mut TestTray<false>) {
     tray.tool_tip.title = "Updated tooltip".into();
     tray.tool_tip.description = "Updated tooltip description".into();
     tray.text_direction = TextDirection::RightToLeft;
+}
+
+#[cfg(feature = "ayatana")]
+pub fn mutate_ayatana_properties(tray: &mut TestTray<false>) {
+    tray.icon_accessible_desc = "Main icon description".into();
+    tray.attention_accessible_desc = "Attention icon description".into();
+    tray.x_ayatana_label = "42%".into();
+    tray.x_ayatana_label_guide = "100%".into();
+    tray.x_ayatana_ordering_index = 7;
+}
+
+/// Asserts the Ayatana members are exported and expose the [`ksni::Tray`]
+/// defaults while the tray has not been mutated.
+#[cfg(feature = "ayatana")]
+pub fn ayatana_property_assertions(connection: &Connection, service_name: &str) {
+    let proxy = sni_proxy(connection, service_name);
+    let xml = proxy
+        .introspect()
+        .expect("StatusNotifierItem should be introspectable");
+
+    for property in AYATANA_PROPERTIES {
+        assert!(
+            xml.contains(&format!("property name=\"{property}\"")),
+            "introspection should expose {property}:\n{xml}"
+        );
+    }
+    assert!(
+        xml.contains(&format!("signal name=\"{AYATANA_NEW_LABEL_SIGNAL}\"")),
+        "introspection should expose {AYATANA_NEW_LABEL_SIGNAL}:\n{xml}"
+    );
+    assert!(
+        xml.contains("arg name=\"label\" type=\"s\""),
+        "{AYATANA_NEW_LABEL_SIGNAL} should carry a label argument:\n{xml}"
+    );
+    assert!(
+        xml.contains("arg name=\"guide\" type=\"s\""),
+        "{AYATANA_NEW_LABEL_SIGNAL} should carry a guide argument:\n{xml}"
+    );
+
+    assert_eq!(
+        proxy.get_property::<String>("IconAccessibleDesc").unwrap(),
+        ""
+    );
+    assert_eq!(
+        proxy
+            .get_property::<String>("AttentionAccessibleDesc")
+            .unwrap(),
+        ""
+    );
+    assert_eq!(proxy.get_property::<String>("XAyatanaLabel").unwrap(), "");
+    assert_eq!(
+        proxy.get_property::<String>("XAyatanaLabelGuide").unwrap(),
+        ""
+    );
+    assert_eq!(
+        proxy.get_property::<u32>("XAyatanaOrderingIndex").unwrap(),
+        0
+    );
+}
+
+/// Asserts the values set by [`mutate_ayatana_properties`] are readable.
+#[cfg(feature = "ayatana")]
+pub fn ayatana_updated_property_assertions(connection: &Connection, service_name: &str) {
+    let proxy = sni_proxy(connection, service_name);
+    assert_eq!(
+        proxy.get_property::<String>("IconAccessibleDesc").unwrap(),
+        "Main icon description"
+    );
+    assert_eq!(
+        proxy
+            .get_property::<String>("AttentionAccessibleDesc")
+            .unwrap(),
+        "Attention icon description"
+    );
+    assert_eq!(
+        proxy.get_property::<String>("XAyatanaLabel").unwrap(),
+        "42%"
+    );
+    assert_eq!(
+        proxy.get_property::<String>("XAyatanaLabelGuide").unwrap(),
+        "100%"
+    );
+    assert_eq!(
+        proxy.get_property::<u32>("XAyatanaOrderingIndex").unwrap(),
+        7
+    );
+}
+
+/// Asserts the Ayatana members are compiled out when the feature is disabled.
+#[cfg(not(feature = "ayatana"))]
+pub fn ayatana_absent_assertions(connection: &Connection, service_name: &str) {
+    let proxy = sni_proxy(connection, service_name);
+    let xml = proxy
+        .introspect()
+        .expect("StatusNotifierItem should be introspectable");
+
+    for property in AYATANA_PROPERTIES {
+        assert!(
+            !xml.contains(&format!("property name=\"{property}\"")),
+            "introspection should not expose {property} without the ayatana feature:\n{xml}"
+        );
+    }
+    assert!(
+        !xml.contains(&format!("signal name=\"{AYATANA_NEW_LABEL_SIGNAL}\"")),
+        "introspection should not expose {AYATANA_NEW_LABEL_SIGNAL} without the ayatana feature:\n{xml}"
+    );
+
+    let error = proxy
+        .get_property::<OwnedVariant>("XAyatanaLabel")
+        .expect_err("XAyatanaLabel should not be readable without the ayatana feature");
+    assert!(
+        format!("{error:?}").contains("UnknownProperty"),
+        "unexpected error for XAyatanaLabel: {error:?}"
+    );
+}
+
+#[cfg(feature = "ayatana")]
+pub fn spawn_sni_properties_changed_waiter(service_name: &str) -> SignalWaiter {
+    spawn_filtered_signal_waiter(
+        service_name,
+        SNI_PATH,
+        PROPERTIES_INTERFACE,
+        "PropertiesChanged",
+        vec![(0, SNI_INTERFACE.to_string())],
+    )
+}
+
+/// Waits for a `PropertiesChanged` signal on the SNI interface and returns the
+/// changed properties.
+#[cfg(feature = "ayatana")]
+pub fn sni_properties_changed_map(waiter: SignalWaiter) -> HashMap<String, OwnedVariant> {
+    let (interface, changed, invalidated): (String, HashMap<String, OwnedVariant>, Vec<String>) =
+        message_body(waiter.wait(DEFAULT_TIMEOUT));
+    assert_eq!(interface, SNI_INTERFACE);
+    assert!(invalidated.is_empty());
+    changed
 }
 
 pub fn registration_and_watcher_assertions(connection: &Connection, service_name: &str) {
@@ -621,6 +817,14 @@ pub fn sni_property_and_method_assertions(
     events: &CallbackProbe,
 ) {
     let proxy = sni_proxy(connection, service_name);
+
+    let xml = proxy
+        .introspect()
+        .expect("StatusNotifierItem should be introspectable");
+    assert!(
+        xml.contains("method name=\"Activate\""),
+        "regular items should expose Activate:\n{xml}"
+    );
 
     let category: String = proxy.get_property("Category").unwrap();
     let id: String = proxy.get_property("Id").unwrap();
@@ -749,7 +953,7 @@ pub fn xdg_activation_token_assertions(
         &(
             standard.id,
             "clicked".to_string(),
-            OwnedValue::from(0_u8),
+            OwnedVariant::from(0_u8),
             0_u32,
         ),
     )
@@ -803,7 +1007,7 @@ pub fn xdg_activation_token_group_assertions(
     let standard = find_layout_by_label(&layout, "Open").expect("standard item should exist");
 
     let menu_event =
-        |id: i32, event_id: &str| (id, event_id.to_string(), OwnedValue::from(0_u8), 0_u32);
+        |id: i32, event_id: &str| (id, event_id.to_string(), OwnedVariant::from(0_u8), 0_u32);
 
     // A group without "clicked" (submenu opened/closed) must not consume a
     // token: the queued token survives and is attached to the next click.
@@ -952,7 +1156,7 @@ pub fn dbusmenu_assertions(connection: &Connection, service_name: &str, events: 
     let one_submenu = find_layout_by_label(&layout_one, "More").expect("submenu should exist");
     assert!(one_submenu.children.is_empty());
 
-    let group_all: Vec<(i32, HashMap<String, OwnedValue>)> = proxy
+    let group_all: Vec<(i32, HashMap<String, OwnedVariant>)> = proxy
         .call(
             "GetGroupProperties",
             &(Vec::<i32>::new(), Vec::<String>::new()),
@@ -965,7 +1169,7 @@ pub fn dbusmenu_assertions(connection: &Connection, service_name: &str, events: 
         properties! { "children-display" => "submenu" }
     );
 
-    let filtered: Vec<(i32, HashMap<String, OwnedValue>)> = proxy
+    let filtered: Vec<(i32, HashMap<String, OwnedVariant>)> = proxy
         .call(
             "GetGroupProperties",
             &(vec![standard.id], vec!["label".to_string()]),
@@ -974,7 +1178,7 @@ pub fn dbusmenu_assertions(connection: &Connection, service_name: &str, events: 
     assert_eq!(filtered.len(), 1);
     assert_eq!(filtered[0].1, properties! { "label" => "Open" });
 
-    let label_value: OwnedValue = proxy
+    let label_value: OwnedVariant = proxy
         .call("GetProperty", &(standard.id, "label".to_string()))
         .unwrap();
     let label_value: String = label_value.try_into().unwrap();
@@ -982,14 +1186,14 @@ pub fn dbusmenu_assertions(connection: &Connection, service_name: &str, events: 
     assert!(format!(
         "{:?}",
         proxy
-            .call::<_, _, OwnedValue>("GetProperty", &(999_i32, "label".to_string()))
+            .call::<_, _, OwnedVariant>("GetProperty", &(999_i32, "label".to_string()))
             .expect_err("invalid item ids must fail")
     )
     .contains("InvalidArgs"));
     assert!(format!(
         "{:?}",
         proxy
-            .call::<_, _, OwnedValue>("GetProperty", &(standard.id, "missing".to_string()))
+            .call::<_, _, OwnedVariant>("GetProperty", &(standard.id, "missing".to_string()))
             .expect_err("invalid property names must fail")
     )
     .contains("InvalidArgs"));
@@ -1000,7 +1204,7 @@ pub fn dbusmenu_assertions(connection: &Connection, service_name: &str, events: 
             &(
                 checkmark.id,
                 "clicked".to_string(),
-                OwnedValue::from(0_u8),
+                OwnedVariant::from(0_u8),
                 0_u32,
             ),
         )
@@ -1015,7 +1219,7 @@ pub fn dbusmenu_assertions(connection: &Connection, service_name: &str, events: 
         },
         "checkmark click",
     );
-    let toggle_state: OwnedValue = proxy
+    let toggle_state: OwnedVariant = proxy
         .call("GetProperty", &(checkmark.id, "toggle-state".to_string()))
         .unwrap();
     let toggle_state: i32 = toggle_state.try_into().unwrap();
@@ -1026,7 +1230,12 @@ pub fn dbusmenu_assertions(connection: &Connection, service_name: &str, events: 
         proxy
             .call::<_, _, ()>(
                 "Event",
-                &(0_i32, "clicked".to_string(), OwnedValue::from(0_u8), 0_u32)
+                &(
+                    0_i32,
+                    "clicked".to_string(),
+                    OwnedVariant::from(0_u8),
+                    0_u32
+                )
             )
             .expect_err("root menu clicks must fail")
     )
@@ -1039,7 +1248,7 @@ pub fn dbusmenu_assertions(connection: &Connection, service_name: &str, events: 
                 &(
                     999_i32,
                     "clicked".to_string(),
-                    OwnedValue::from(0_u8),
+                    OwnedVariant::from(0_u8),
                     0_u32
                 )
             )
@@ -1055,7 +1264,7 @@ pub fn dbusmenu_assertions(connection: &Connection, service_name: &str, events: 
                 &(
                     standard.id,
                     event_name.to_string(),
-                    OwnedValue::from(0_u8),
+                    OwnedVariant::from(0_u8),
                     0_u32,
                 ),
             )
@@ -1068,7 +1277,7 @@ pub fn dbusmenu_assertions(connection: &Connection, service_name: &str, events: 
         proxy
             .call::<_, _, Vec<i32>>(
                 "EventGroup",
-                &(Vec::<(i32, String, OwnedValue, u32)>::new(),)
+                &(Vec::<(i32, String, OwnedVariant, u32)>::new(),)
             )
             .expect_err("empty EventGroup calls must fail")
     )
@@ -1081,13 +1290,13 @@ pub fn dbusmenu_assertions(connection: &Connection, service_name: &str, events: 
                 (
                     999_i32,
                     "clicked".to_string(),
-                    OwnedValue::from(0_u8),
+                    OwnedVariant::from(0_u8),
                     0_u32,
                 ),
                 (
                     checkmark.id,
                     "clicked".to_string(),
-                    OwnedValue::from(0_u8),
+                    OwnedVariant::from(0_u8),
                     0_u32,
                 ),
             ],),
@@ -1102,7 +1311,7 @@ pub fn dbusmenu_assertions(connection: &Connection, service_name: &str, events: 
                 &(vec![(
                     999_i32,
                     "clicked".to_string(),
-                    OwnedValue::from(0_u8),
+                    OwnedVariant::from(0_u8),
                     0_u32
                 )],),
             )

@@ -13,7 +13,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
-use zbus::zvariant::{OwnedValue, Str, Type, Value};
+use zbus::{OwnedVariant, Str, Type, Variant};
 
 // pub struct Properties {
 //     /// Tells if the menus are in a normal state or they believe that they
@@ -31,7 +31,7 @@ use zbus::zvariant::{OwnedValue, Str, Type, Value};
 
 /// Direction of texts
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Type, Serialize)]
-#[zvariant(signature = "s")]
+#[zbus(signature = "s")]
 pub enum TextDirection {
     #[serde(rename = "ltr")]
     LeftToRight,
@@ -39,9 +39,9 @@ pub enum TextDirection {
     RightToLeft,
 }
 
-// The Value dervie macro can only handle `dict` or `a{sv}` values
+// The Variant dervie macro can only handle `dict` or `a{sv}` values
 // so we impl it manually
-impl From<TextDirection> for Value<'_> {
+impl From<TextDirection> for Variant<'_> {
     fn from(value: TextDirection) -> Self {
         value.to_string().into()
     }
@@ -54,16 +54,16 @@ impl fmt::Display for TextDirection {
 }
 
 #[derive(Type, Serialize)]
-#[zvariant(signature = "s")]
+#[zbus(signature = "s")]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Status {
     Normal,
     Notice,
 }
 
-// The Value dervie macro can only handle `dict` or `a{sv}` values
+// The Variant dervie macro can only handle `dict` or `a{sv}` values
 // so we impl it manually
-impl From<Status> for Value<'_> {
+impl From<Status> for Variant<'_> {
     fn from(value: Status) -> Self {
         value.to_string().into()
     }
@@ -109,6 +109,10 @@ pub struct StandardItem<T> {
     /// the last character in the string) indicates that the following
     /// character is the access key.
     pub label: String,
+    /// Description of the item for assistive technology such as screen
+    /// readers, sent as the DBusMenu `accessible-desc` property.
+    /// An empty string (the default) sends nothing.
+    pub accessible_desc: String,
     /// Whether the item can be activated or not.
     pub enabled: bool,
     /// True if the item is visible in the menu.
@@ -152,6 +156,7 @@ impl<T> fmt::Debug for StandardItem<T> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.debug_struct("StandardItem")
             .field("label", &self.label)
+            .field("accessible_desc", &self.accessible_desc)
             .field("enabled", &self.enabled)
             .field("visible", &self.visible)
             .field("icon_name", &self.icon_name)
@@ -170,6 +175,7 @@ impl<T> Default for StandardItem<T> {
     fn default() -> Self {
         StandardItem {
             label: String::default(),
+            accessible_desc: String::default(),
             enabled: true,
             visible: true,
             icon_name: String::default(),
@@ -193,6 +199,7 @@ impl<T: 'static> From<StandardItem<T>> for RawMenuItem<T> {
         Self {
             r#type: ItemType::Standard,
             label: item.label,
+            accessible_desc: item.accessible_desc,
             enabled: item.enabled,
             visible: item.visible,
             icon_name: item.icon_name,
@@ -217,6 +224,10 @@ pub struct SubMenu<T> {
     /// the last character in the string) indicates that the following
     /// character is the access key.
     pub label: String,
+    /// Description of the item for assistive technology such as screen
+    /// readers, sent as the DBusMenu `accessible-desc` property.
+    /// An empty string (the default) sends nothing.
+    pub accessible_desc: String,
     /// Whether the item can be activated or not.
     pub enabled: bool,
     /// True if the item is visible in the menu.
@@ -247,6 +258,7 @@ impl<T> fmt::Debug for SubMenu<T> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.debug_struct("SubMenu")
             .field("label", &self.label)
+            .field("accessible_desc", &self.accessible_desc)
             .field("enabled", &self.enabled)
             .field("visible", &self.visible)
             .field("icon_name", &self.icon_name)
@@ -262,6 +274,7 @@ impl<T> Default for SubMenu<T> {
     fn default() -> Self {
         Self {
             label: String::default(),
+            accessible_desc: String::default(),
             enabled: true,
             visible: true,
             icon_name: String::default(),
@@ -284,6 +297,7 @@ impl<T> From<SubMenu<T>> for RawMenuItem<T> {
         Self {
             r#type: ItemType::Standard,
             label: item.label,
+            accessible_desc: item.accessible_desc,
             enabled: item.enabled,
             visible: item.visible,
             icon_name: item.icon_name,
@@ -306,6 +320,10 @@ pub struct CheckmarkItem<T> {
     /// the last character in the string) indicates that the following
     /// character is the access key.
     pub label: String,
+    /// Description of the item for assistive technology such as screen
+    /// readers, sent as the DBusMenu `accessible-desc` property.
+    /// An empty string (the default) sends nothing.
+    pub accessible_desc: String,
     /// Whether the item can be activated or not.
     pub enabled: bool,
     /// True if the item is visible in the menu.
@@ -370,6 +388,7 @@ impl<T> fmt::Debug for CheckmarkItem<T> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.debug_struct("CheckmarkItem")
             .field("label", &self.label)
+            .field("accessible_desc", &self.accessible_desc)
             .field("enabled", &self.enabled)
             .field("visible", &self.visible)
             .field("checked", &self.checked)
@@ -389,6 +408,7 @@ impl<T> Default for CheckmarkItem<T> {
     fn default() -> Self {
         CheckmarkItem {
             label: String::default(),
+            accessible_desc: String::default(),
             enabled: true,
             visible: true,
             checked: false,
@@ -413,6 +433,7 @@ impl<T: 'static> From<CheckmarkItem<T>> for RawMenuItem<T> {
         Self {
             r#type: ItemType::Standard,
             label: item.label,
+            accessible_desc: item.accessible_desc,
             enabled: item.enabled,
             visible: item.visible,
             icon_name: item.icon_name,
@@ -571,6 +592,8 @@ pub(crate) struct RawMenuItem<T> {
     /// the last character in the string) indicates that the following
     /// character is the access key.
     label: String,
+    /// Description of the item for assistive technology (`accessible-desc`).
+    accessible_desc: String,
     /// Whether the item can be activated or not.
     enabled: bool,
     /// True if the item is visible in the menu.
@@ -627,7 +650,7 @@ macro_rules! if_not_default_then_insert {
         {
             $map.insert(
                 $property_name.into(),
-                OwnedValue::from($to_refarg($item.$property.clone())),
+                OwnedVariant::from($to_refarg($item.$property.clone())),
             );
         }
     };
@@ -644,8 +667,8 @@ impl<T> RawMenuItem<T> {
         &self,
         property_filter: &[String],
         has_children: bool,
-    ) -> HashMap<Cow<'static, str>, OwnedValue> {
-        let mut properties: HashMap<Cow<'static, str>, OwnedValue> = HashMap::with_capacity(12);
+    ) -> HashMap<Cow<'static, str>, OwnedVariant> {
+        let mut properties: HashMap<Cow<'static, str>, OwnedVariant> = HashMap::with_capacity(12);
         if has_children
             && (property_filter.is_empty()
                 || property_filter.iter().any(|s| s == "children-display"))
@@ -666,6 +689,15 @@ impl<T> RawMenuItem<T> {
             label,
             (|r: String| -> Str { r.into() })
         );
+        if_not_default_then_insert!(
+            properties,
+            self,
+            default,
+            property_filter,
+            accessible_desc,
+            "accessible-desc",
+            (|r: String| -> Str { r.into() })
+        );
         if_not_default_then_insert!(properties, self, default, property_filter, enabled);
         if_not_default_then_insert!(properties, self, default, property_filter, visible);
         if_not_default_then_insert!(
@@ -684,10 +716,10 @@ impl<T> RawMenuItem<T> {
             property_filter,
             icon_data,
             "icon-data",
-            (|r: Vec<u8>| -> OwnedValue {
-                Value::from(r)
+            (|r: Vec<u8>| -> OwnedVariant {
+                Variant::from(r)
                     .try_into()
-                    .expect("unreachable: Vec<u8> to OwnedValue")
+                    .expect("unreachable: Vec<u8> to OwnedVariant")
             })
         );
         if_not_default_then_insert!(
@@ -696,10 +728,10 @@ impl<T> RawMenuItem<T> {
             default,
             property_filter,
             shortcut,
-            (|r: Vec<Vec<String>>| -> OwnedValue {
-                Value::from(r)
+            (|r: Vec<Vec<String>>| -> OwnedVariant {
+                Variant::from(r)
                     .try_into()
-                    .expect("unreachable: Vec<Vec<String>> to OwnedValue")
+                    .expect("unreachable: Vec<Vec<String>> to OwnedVariant")
             })
         );
         if_not_default_then_insert!(
@@ -727,11 +759,11 @@ impl<T> RawMenuItem<T> {
         &self,
         other: &Self,
     ) -> Option<(
-        HashMap<Cow<'static, str>, OwnedValue>,
+        HashMap<Cow<'static, str>, OwnedVariant>,
         Vec<Cow<'static, str>>,
     )> {
         let default = Self::default();
-        let mut updated_props: HashMap<Cow<'static, str>, OwnedValue> = HashMap::new();
+        let mut updated_props: HashMap<Cow<'static, str>, OwnedVariant> = HashMap::new();
         let mut removed_props: Vec<Cow<'static, str>> = Vec::new();
         if self.r#type != other.r#type {
             if other.r#type == default.r#type {
@@ -739,7 +771,7 @@ impl<T> RawMenuItem<T> {
             } else {
                 updated_props.insert(
                     "type".into(),
-                    <OwnedValue as From<Str>>::from(other.r#type.to_string().into()),
+                    <OwnedVariant as From<Str>>::from(other.r#type.to_string().into()),
                 );
             }
         }
@@ -749,7 +781,17 @@ impl<T> RawMenuItem<T> {
             } else {
                 updated_props.insert(
                     "label".into(),
-                    <OwnedValue as From<Str>>::from(other.label.clone().into()),
+                    <OwnedVariant as From<Str>>::from(other.label.clone().into()),
+                );
+            }
+        }
+        if self.accessible_desc != other.accessible_desc {
+            if other.accessible_desc == default.accessible_desc {
+                removed_props.push("accessible-desc".into());
+            } else {
+                updated_props.insert(
+                    "accessible-desc".into(),
+                    <OwnedVariant as From<Str>>::from(other.accessible_desc.clone().into()),
                 );
             }
         }
@@ -757,14 +799,14 @@ impl<T> RawMenuItem<T> {
             if other.enabled == default.enabled {
                 removed_props.push("enabled".into());
             } else {
-                updated_props.insert("enabled".into(), OwnedValue::from(other.enabled));
+                updated_props.insert("enabled".into(), OwnedVariant::from(other.enabled));
             }
         }
         if self.visible != other.visible {
             if other.visible == default.visible {
                 removed_props.push("visible".into());
             } else {
-                updated_props.insert("visible".into(), OwnedValue::from(other.visible));
+                updated_props.insert("visible".into(), OwnedVariant::from(other.visible));
             }
         }
         if self.icon_name != other.icon_name {
@@ -773,7 +815,7 @@ impl<T> RawMenuItem<T> {
             } else {
                 updated_props.insert(
                     "icon-name".into(),
-                    <OwnedValue as From<Str>>::from(other.icon_name.clone().into()),
+                    <OwnedVariant as From<Str>>::from(other.icon_name.clone().into()),
                 );
             }
         }
@@ -783,8 +825,8 @@ impl<T> RawMenuItem<T> {
             } else {
                 updated_props.insert(
                     "icon-data".into(),
-                    <OwnedValue as TryFrom<Value>>::try_from(other.icon_data.clone().into())
-                        .expect("unreachable: Vec<u8> to OwnedValue"),
+                    <OwnedVariant as TryFrom<Variant>>::try_from(other.icon_data.clone().into())
+                        .expect("unreachable: Vec<u8> to OwnedVariant"),
                 );
             }
         }
@@ -794,8 +836,8 @@ impl<T> RawMenuItem<T> {
             } else {
                 updated_props.insert(
                     "shortcut".into(),
-                    <OwnedValue as TryFrom<Value>>::try_from(other.shortcut.clone().into())
-                        .expect("unreachable: Vec<Vec<u8>> to OwnedValue"),
+                    <OwnedVariant as TryFrom<Variant>>::try_from(other.shortcut.clone().into())
+                        .expect("unreachable: Vec<Vec<u8>> to OwnedVariant"),
                 );
             }
         }
@@ -805,7 +847,7 @@ impl<T> RawMenuItem<T> {
             } else {
                 updated_props.insert(
                     "toggle-type".into(),
-                    <OwnedValue as From<Str>>::from(other.toggle_type.to_string().into()),
+                    <OwnedVariant as From<Str>>::from(other.toggle_type.to_string().into()),
                 );
             }
         }
@@ -815,7 +857,7 @@ impl<T> RawMenuItem<T> {
             } else {
                 updated_props.insert(
                     "toggle-state".into(),
-                    OwnedValue::from(other.toggle_state as i32),
+                    OwnedVariant::from(other.toggle_state as i32),
                 );
             }
         }
@@ -825,7 +867,7 @@ impl<T> RawMenuItem<T> {
             } else {
                 updated_props.insert(
                     "disposition".into(),
-                    <OwnedValue as From<Str>>::from(other.disposition.to_string().into()),
+                    <OwnedVariant as From<Str>>::from(other.disposition.to_string().into()),
                 );
             }
         }
@@ -842,6 +884,7 @@ impl<T> Default for RawMenuItem<T> {
         RawMenuItem {
             r#type: ItemType::Standard,
             label: String::default(),
+            accessible_desc: String::default(),
             enabled: true,
             visible: true,
             icon_name: String::default(),
@@ -875,7 +918,7 @@ impl fmt::Display for ItemType {
     }
 }
 
-impl From<ItemType> for OwnedValue {
+impl From<ItemType> for OwnedVariant {
     fn from(value: ItemType) -> Self {
         use ItemType::*;
         let s = match value {
@@ -908,7 +951,7 @@ impl fmt::Display for ToggleType {
     }
 }
 
-impl From<ToggleType> for OwnedValue {
+impl From<ToggleType> for OwnedVariant {
     fn from(value: ToggleType) -> Self {
         use ToggleType::*;
         let s = match value {
@@ -927,7 +970,7 @@ enum ToggleState {
     Indeterminate = -1,
 }
 
-impl From<ToggleState> for OwnedValue {
+impl From<ToggleState> for OwnedVariant {
     fn from(value: ToggleState) -> Self {
         (value as i32).into()
     }
@@ -961,7 +1004,7 @@ impl fmt::Display for Disposition {
     }
 }
 
-impl From<Disposition> for OwnedValue {
+impl From<Disposition> for OwnedVariant {
     fn from(value: Disposition) -> Self {
         use Disposition::*;
         let s = match value {
@@ -1057,6 +1100,58 @@ pub(crate) fn menu_flatten<T: 'static>(
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn test_accessible_desc_property() {
+        fn raw(desc: &str) -> RawMenuItem<()> {
+            StandardItem {
+                label: "Open".into(),
+                accessible_desc: desc.into(),
+                ..Default::default()
+            }
+            .into()
+        }
+        let desc = |props: &HashMap<Cow<'static, str>, OwnedVariant>| {
+            props
+                .get("accessible-desc")
+                .map(|v| String::try_from(v.try_clone().unwrap()).unwrap())
+        };
+
+        // Empty (the default) sends nothing, so existing menus are unchanged.
+        assert_eq!(desc(&raw("").to_dbus_map(&[], false)), None);
+        let props = raw("Opens the window").to_dbus_map(&[], false);
+        assert_eq!(desc(&props).as_deref(), Some("Opens the window"));
+        // A property filter that leaves it out drops it.
+        assert_eq!(
+            desc(&raw("Opens the window").to_dbus_map(&["label".into()], false)),
+            None
+        );
+
+        // Changing it is reported as an update; clearing it as a removal.
+        let (updated, removed) = raw("a").diff(&raw("b")).expect("changed");
+        assert_eq!(desc(&updated).as_deref(), Some("b"));
+        assert!(removed.is_empty());
+        let (updated, removed) = raw("a").diff(&raw("")).expect("cleared");
+        assert!(updated.is_empty());
+        assert_eq!(removed, vec![Cow::from("accessible-desc")]);
+        assert!(raw("a").diff(&raw("a")).is_none());
+
+        let check: RawMenuItem<()> = CheckmarkItem {
+            accessible_desc: "Current choice".into(),
+            ..Default::default()
+        }
+        .into();
+        assert_eq!(
+            desc(&check.to_dbus_map(&[], false)).as_deref(),
+            Some("Current choice")
+        );
+        let sub: RawMenuItem<()> = SubMenu {
+            accessible_desc: "More".into(),
+            ..Default::default()
+        }
+        .into();
+        assert_eq!(desc(&sub.to_dbus_map(&[], true)).as_deref(), Some("More"));
+    }
 
     #[test]
     fn test_enums() {

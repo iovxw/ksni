@@ -31,6 +31,7 @@ arc-swap = "1"
 crossbeam-queue = "0.3"
 pastey = "0.2"
 futures-util = "0.3"
+rustc-hash = "2"
 zbus = { version = "6", default-features = false, features = ["proxy", "service"] }
 serde = { version = "1", features = ["derive"] }
 

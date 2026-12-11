@@ -2155,11 +2155,7 @@ mod tests {
         let service = blocking_lock_service(&service);
 
         let layout = service
-            .build_layout(
-                0,
-                None,
-                &PropertyFilter::from_names(["children-display"]),
-            )
+            .build_layout(0, None, &PropertyFilter::from_names(["children-display"]))
             .expect("root layout should exist");
         let root_children = layout_children(&layout);
 
@@ -2260,10 +2256,7 @@ mod tests {
             find_layout_by_label(&root_layout, "root-submenu").expect("root-submenu should exist");
 
         let properties = service
-            .get_menu_item(
-                root_submenu.id,
-                &PropertyFilter::from_names(["label"]),
-            )
+            .get_menu_item(root_submenu.id, &PropertyFilter::from_names(["label"]))
             .expect("root-submenu should exist");
 
         assert_eq!(properties, properties! { "label" => "root-submenu" });

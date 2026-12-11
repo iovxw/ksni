@@ -8,7 +8,7 @@ mod helper;
 pub use helper::Node;
 
 use std::borrow::Cow;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
@@ -623,32 +623,281 @@ pub(crate) struct RawMenuItem<T> {
     pub on_clicked: Box<dyn Fn(&mut T) + Send>,
 }
 
+#[repr(u16)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub(crate) enum MenuProperty {
+    ChildrenDisplay,
+    Type,
+    Label,
+    AccessibleDesc,
+    Enabled,
+    Visible,
+    IconName,
+    IconData,
+    Shortcut,
+    ToggleType,
+    ToggleState,
+    Disposition,
+}
+
+impl MenuProperty {
+    const COUNT: u16 = 12;
+
+    const fn bit(self) -> u16 {
+        1 << (self as u16)
+    }
+
+    const fn from_index(idx: u16) -> Option<Self> {
+        if idx < Self::COUNT {
+            // SAFETY: `MenuProperty` is `#[repr(u16)]` and its discriminants
+            // are contiguous over 0..COUNT.
+            Some(unsafe { std::mem::transmute::<u16, MenuProperty>(idx) })
+        } else {
+            None
+        }
+    }
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::ChildrenDisplay => "children-display",
+            Self::Type => "type",
+            Self::Label => "label",
+            Self::AccessibleDesc => "accessible-desc",
+            Self::Enabled => "enabled",
+            Self::Visible => "visible",
+            Self::IconName => "icon-name",
+            Self::IconData => "icon-data",
+            Self::Shortcut => "shortcut",
+            Self::ToggleType => "toggle-type",
+            Self::ToggleState => "toggle-state",
+            Self::Disposition => "disposition",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "children-display" => Some(Self::ChildrenDisplay),
+            "type" => Some(Self::Type),
+            "label" => Some(Self::Label),
+            "accessible-desc" => Some(Self::AccessibleDesc),
+            "enabled" => Some(Self::Enabled),
+            "visible" => Some(Self::Visible),
+            "icon-name" => Some(Self::IconName),
+            "icon-data" => Some(Self::IconData),
+            "shortcut" => Some(Self::Shortcut),
+            "toggle-type" => Some(Self::ToggleType),
+            "toggle-state" => Some(Self::ToggleState),
+            "disposition" => Some(Self::Disposition),
+            _ => None,
+        }
+    }
+}
+
+impl zbus::Type for MenuProperty {
+    const SIGNATURE: &'static zbus::Signature = <&str as zbus::Type>::SIGNATURE;
+}
+
+impl zbus::Basic for MenuProperty {
+    const SIGNATURE_CHAR: char = <&str as zbus::Basic>::SIGNATURE_CHAR;
+    const SIGNATURE_STR: &'static str = <&str as zbus::Basic>::SIGNATURE_STR;
+}
+
+impl serde::Serialize for MenuProperty {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for MenuProperty {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let name = <std::borrow::Cow<'de, str>>::deserialize(deserializer)?;
+        Self::from_name(&name).ok_or_else(|| {
+            serde::de::Error::custom(format!("unknown dbusmenu property: {name}"))
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct PropertySet(u16);
+
+impl PropertySet {
+    pub(crate) const fn empty() -> Self {
+        Self(0)
+    }
+
+    pub(crate) const fn contains(self, prop: MenuProperty) -> bool {
+        self.0 & prop.bit() != 0
+    }
+
+    pub(crate) const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub(crate) const fn len(self) -> usize {
+        self.0.count_ones() as usize
+    }
+
+    pub(crate) fn iter(self) -> impl Iterator<Item = MenuProperty> {
+        let mut bits = self.0;
+        std::iter::from_fn(move || {
+            (bits != 0).then(|| {
+                let idx = bits.trailing_zeros() as u16;
+                bits &= bits - 1;
+                MenuProperty::from_index(idx).expect("invalid PropertySet bit")
+            })
+        })
+    }
+}
+
+impl std::ops::Add<MenuProperty> for PropertySet {
+    type Output = Self;
+
+    fn add(mut self, rhs: MenuProperty) -> Self::Output {
+        self += rhs;
+        self
+    }
+}
+
+impl std::ops::AddAssign<MenuProperty> for PropertySet {
+    fn add_assign(&mut self, rhs: MenuProperty) {
+        self.0 |= rhs.bit();
+    }
+}
+
+impl std::ops::Add for PropertySet {
+    type Output = Self;
+
+    fn add(mut self, rhs: Self) -> Self::Output {
+        self += rhs;
+        self
+    }
+}
+
+impl std::ops::AddAssign for PropertySet {
+    fn add_assign(&mut self, rhs: Self) {
+        self.0 |= rhs.0;
+    }
+}
+
+impl std::ops::Sub<MenuProperty> for PropertySet {
+    type Output = Self;
+
+    fn sub(mut self, rhs: MenuProperty) -> Self::Output {
+        self -= rhs;
+        self
+    }
+}
+
+impl std::ops::SubAssign<MenuProperty> for PropertySet {
+    fn sub_assign(&mut self, rhs: MenuProperty) {
+        self.0 &= !rhs.bit();
+    }
+}
+
+impl std::ops::Sub for PropertySet {
+    type Output = Self;
+
+    fn sub(mut self, rhs: Self) -> Self::Output {
+        self -= rhs;
+        self
+    }
+}
+
+impl std::ops::SubAssign for PropertySet {
+    fn sub_assign(&mut self, rhs: Self) {
+        self.0 &= !rhs.0;
+    }
+}
+
+impl zbus::Type for PropertySet {
+    const SIGNATURE: &'static zbus::Signature =
+        <Vec<&str> as zbus::Type>::SIGNATURE;
+}
+
+impl serde::Serialize for PropertySet {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(Some(self.len()))?;
+        for prop in self.iter() {
+            seq.serialize_element(prop.as_str())?;
+        }
+        seq.end()
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct PropertyFilter {
+    pub(crate) valid: PropertySet,
+    pub(crate) unknown: HashSet<String>,
+}
+
+impl PropertyFilter {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.valid.is_empty() && self.unknown.is_empty()
+    }
+
+    pub(crate) fn contains(&self, prop: MenuProperty) -> bool {
+        self.is_empty() || self.valid.contains(prop)
+    }
+}
+
+impl zbus::Type for PropertyFilter {
+    const SIGNATURE: &'static zbus::Signature =
+        <Vec<&str> as zbus::Type>::SIGNATURE;
+}
+
+impl<'de> serde::Deserialize<'de> for PropertyFilter {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = PropertyFilter;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("an array of dbusmenu property names")
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                let mut filter = PropertyFilter::default();
+                while let Some(name) = seq.next_element::<std::borrow::Cow<'de, str>>()? {
+                    if let Some(prop) = MenuProperty::from_name(&name) {
+                        filter.valid += prop;
+                    } else {
+                        filter.unknown.insert(name.into_owned());
+                    }
+                }
+                Ok(filter)
+            }
+        }
+
+        deserializer.deserialize_seq(Visitor)
+    }
+}
+
 macro_rules! if_not_default_then_insert {
-    ($map: ident, $item: ident, $default: ident, $filter: ident, $property: ident) => {
-        if_not_default_then_insert!($map, $item, $default, $filter, $property, (|r| r));
+    ($map: ident, $item: ident, $default: ident, $filter: ident, $prop: expr, $field: ident) => {
+        if_not_default_then_insert!($map, $item, $default, $filter, $prop, $field, (|r| r));
     };
-    ($map: ident, $item: ident, $default: ident, $filter: ident, $property: ident, $property_name: literal) => {{
-        if_not_default_then_insert!(
-            $map,
-            $item,
-            $default,
-            $filter,
-            $property,
-            $property_name,
-            (|r| r)
-        );
-    }};
-    ($map: ident, $item: ident, $default: ident, $filter: ident, $property: ident, $to_refarg: tt) => {{
-        let name = stringify!($property);
-        if_not_default_then_insert!($map, $item, $default, $filter, $property, name, $to_refarg);
-    }};
-    ($map: ident, $item: ident, $default: ident, $filter: ident, $property: ident, $property_name: tt, $to_refarg: tt) => {
-        if ($filter.is_empty() || $filter.iter().any(|s| s == $property_name))
-            && $item.$property != $default.$property
-        {
+    ($map: ident, $item: ident, $default: ident, $filter: ident, $prop: expr, $field: ident, $to_refarg: tt) => {
+        if $filter.contains($prop) && $item.$field != $default.$field {
             $map.insert(
-                $property_name.into(),
-                OwnedVariant::from($to_refarg($item.$property.clone())),
+                $prop.as_str().into(),
+                OwnedVariant::from($to_refarg($item.$field.clone())),
             );
         }
     };
@@ -708,26 +957,31 @@ impl<T> RawMenuItem<T> {
 
     pub(crate) fn to_dbus_map(
         &self,
-        property_filter: &[String],
+        property_filter: &PropertyFilter,
     ) -> HashMap<Cow<'static, str>, OwnedVariant> {
         let mut properties: HashMap<Cow<'static, str>, OwnedVariant> = HashMap::new();
-        if self.is_submenu
-            && (property_filter.is_empty()
-                || property_filter.iter().any(|s| s == "children-display"))
-        {
+        if self.is_submenu && property_filter.contains(MenuProperty::ChildrenDisplay) {
             properties.insert(
-                "children-display".into(),
+                MenuProperty::ChildrenDisplay.as_str().into(),
                 Str::from_static("submenu").into(),
             );
         }
 
         let default: RawMenuItem<T> = RawMenuItem::default();
-        if_not_default_then_insert!(properties, self, default, property_filter, r#type, "type");
         if_not_default_then_insert!(
             properties,
             self,
             default,
             property_filter,
+            MenuProperty::Type,
+            r#type
+        );
+        if_not_default_then_insert!(
+            properties,
+            self,
+            default,
+            property_filter,
+            MenuProperty::Label,
             label,
             (|r: String| -> Str { r.into() })
         );
@@ -736,19 +990,33 @@ impl<T> RawMenuItem<T> {
             self,
             default,
             property_filter,
+            MenuProperty::AccessibleDesc,
             accessible_desc,
-            "accessible-desc",
             (|r: String| -> Str { r.into() })
         );
-        if_not_default_then_insert!(properties, self, default, property_filter, enabled);
-        if_not_default_then_insert!(properties, self, default, property_filter, visible);
         if_not_default_then_insert!(
             properties,
             self,
             default,
             property_filter,
+            MenuProperty::Enabled,
+            enabled
+        );
+        if_not_default_then_insert!(
+            properties,
+            self,
+            default,
+            property_filter,
+            MenuProperty::Visible,
+            visible
+        );
+        if_not_default_then_insert!(
+            properties,
+            self,
+            default,
+            property_filter,
+            MenuProperty::IconName,
             icon_name,
-            "icon-name",
             (|r: String| -> Str { r.into() })
         );
         if_not_default_then_insert!(
@@ -756,8 +1024,8 @@ impl<T> RawMenuItem<T> {
             self,
             default,
             property_filter,
+            MenuProperty::IconData,
             icon_data,
-            "icon-data",
             (|r: Vec<u8>| -> OwnedVariant {
                 Variant::from(r)
                     .try_into()
@@ -769,6 +1037,7 @@ impl<T> RawMenuItem<T> {
             self,
             default,
             property_filter,
+            MenuProperty::Shortcut,
             shortcut,
             (|r: Vec<Vec<String>>| -> OwnedVariant {
                 Variant::from(r)
@@ -781,18 +1050,25 @@ impl<T> RawMenuItem<T> {
             self,
             default,
             property_filter,
-            toggle_type,
-            "toggle-type"
+            MenuProperty::ToggleType,
+            toggle_type
         );
         if_not_default_then_insert!(
             properties,
             self,
             default,
             property_filter,
-            toggle_state,
-            "toggle-state"
+            MenuProperty::ToggleState,
+            toggle_state
         );
-        if_not_default_then_insert!(properties, self, default, property_filter, disposition);
+        if_not_default_then_insert!(
+            properties,
+            self,
+            default,
+            property_filter,
+            MenuProperty::Disposition,
+            disposition
+        );
 
         properties
     }
@@ -800,70 +1076,67 @@ impl<T> RawMenuItem<T> {
     pub(crate) fn diff(
         &self,
         other: &Self,
-    ) -> Option<(
-        HashMap<Cow<'static, str>, OwnedVariant>,
-        Vec<Cow<'static, str>>,
-    )> {
+    ) -> Option<(HashMap<MenuProperty, OwnedVariant>, PropertySet)> {
         let default = Self::default();
-        let mut updated_props: HashMap<Cow<'static, str>, OwnedVariant> = HashMap::new();
-        let mut removed_props: Vec<Cow<'static, str>> = Vec::new();
+        let mut updated_props: HashMap<MenuProperty, OwnedVariant> = HashMap::new();
+        let mut removed_props = PropertySet::empty();
         if self.r#type != other.r#type {
             if other.r#type == default.r#type {
-                removed_props.push("type".into());
+                removed_props += MenuProperty::Type;
             } else {
-                updated_props.insert("type".into(), other.r#type.into());
+                updated_props.insert(MenuProperty::Type, other.r#type.into());
             }
         }
         if self.label != other.label {
             if other.label == default.label {
-                removed_props.push("label".into());
+                removed_props += MenuProperty::Label;
             } else {
                 updated_props.insert(
-                    "label".into(),
+                    MenuProperty::Label,
                     <OwnedVariant as From<Str>>::from(other.label.clone().into()),
                 );
             }
         }
         if self.accessible_desc != other.accessible_desc {
             if other.accessible_desc == default.accessible_desc {
-                removed_props.push("accessible-desc".into());
+                removed_props += MenuProperty::AccessibleDesc;
             } else {
                 updated_props.insert(
-                    "accessible-desc".into(),
+                    MenuProperty::AccessibleDesc,
                     <OwnedVariant as From<Str>>::from(other.accessible_desc.clone().into()),
                 );
             }
         }
         if self.enabled != other.enabled {
             if other.enabled == default.enabled {
-                removed_props.push("enabled".into());
+                removed_props += MenuProperty::Enabled;
             } else {
-                updated_props.insert("enabled".into(), OwnedVariant::from(other.enabled));
+                updated_props.insert(MenuProperty::Enabled, OwnedVariant::from(other.enabled));
             }
         }
         if self.visible != other.visible {
             if other.visible == default.visible {
-                removed_props.push("visible".into());
+                removed_props += MenuProperty::Visible;
             } else {
-                updated_props.insert("visible".into(), OwnedVariant::from(other.visible));
+                updated_props.insert(MenuProperty::Visible, OwnedVariant::from(other.visible));
             }
         }
         if self.icon_name != other.icon_name {
             if other.icon_name == default.icon_name {
-                removed_props.push("icon-name".into());
+                removed_props += MenuProperty::IconName;
             } else {
                 updated_props.insert(
-                    "icon-name".into(),
+                    MenuProperty::IconName,
                     <OwnedVariant as From<Str>>::from(other.icon_name.clone().into()),
                 );
             }
         }
         if self.icon_data != other.icon_data {
             if other.icon_data == default.icon_data {
-                removed_props.push("icon-data".into());
+                removed_props += MenuProperty::IconData;
             } else {
                 updated_props.insert(
-                    "icon-data".into(),
+                    MenuProperty::IconData,
                     <OwnedVariant as TryFrom<Variant>>::try_from(other.icon_data.clone().into())
                         .expect("unreachable: Vec<u8> to OwnedVariant"),
                 );
@@ -871,10 +1144,10 @@ impl<T> RawMenuItem<T> {
         }
         if self.shortcut != other.shortcut {
             if other.shortcut == default.shortcut {
-                removed_props.push("shortcut".into());
+                removed_props += MenuProperty::Shortcut;
             } else {
                 updated_props.insert(
-                    "shortcut".into(),
+                    MenuProperty::Shortcut,
                     <OwnedVariant as TryFrom<Variant>>::try_from(other.shortcut.clone().into())
                         .expect("unreachable: Vec<Vec<u8>> to OwnedVariant"),
                 );
@@ -882,36 +1155,36 @@ impl<T> RawMenuItem<T> {
         }
         if self.toggle_type != other.toggle_type {
             if other.toggle_type == default.toggle_type {
-                removed_props.push("toggle-type".into());
+                removed_props += MenuProperty::ToggleType;
             } else {
-                updated_props.insert("toggle-type".into(), other.toggle_type.into());
+                updated_props.insert(MenuProperty::ToggleType, other.toggle_type.into());
             }
         }
         if self.toggle_state != other.toggle_state {
             if other.toggle_state == default.toggle_state {
-                removed_props.push("toggle-state".into());
+                removed_props += MenuProperty::ToggleState;
             } else {
                 updated_props.insert(
-                    "toggle-state".into(),
+                    MenuProperty::ToggleState,
                     OwnedVariant::from(other.toggle_state as i32),
                 );
             }
         }
         if self.disposition != other.disposition {
             if other.disposition == default.disposition {
-                removed_props.push("disposition".into());
+                removed_props += MenuProperty::Disposition;
             } else {
-                updated_props.insert("disposition".into(), other.disposition.into());
+                updated_props.insert(MenuProperty::Disposition, other.disposition.into());
             }
         }
         if self.is_submenu != other.is_submenu {
             if other.is_submenu {
                 updated_props.insert(
-                    "children-display".into(),
+                    MenuProperty::ChildrenDisplay,
                     <OwnedVariant as From<Str>>::from(Str::from_static("submenu")),
                 );
             } else {
-                removed_props.push("children-display".into());
+                removed_props += MenuProperty::ChildrenDisplay;
             }
         }
         if updated_props.is_empty() && removed_props.is_empty() {
@@ -1151,6 +1424,24 @@ pub(crate) fn menu_flatten<T: 'static>(
 mod test {
     use super::*;
 
+    impl PropertyFilter {
+        pub(crate) fn from_names<I, S>(names: I) -> Self
+        where
+            I: IntoIterator<Item = S>,
+            S: AsRef<str>,
+        {
+            let mut filter = Self::default();
+            for name in names {
+                if let Some(prop) = MenuProperty::from_name(name.as_ref()) {
+                    filter.valid += prop;
+                } else {
+                    filter.unknown.insert(name.as_ref().to_owned());
+                }
+            }
+            filter
+        }
+    }
+
     #[test]
     fn test_accessible_desc_property() {
         fn raw(desc: &str) -> RawMenuItem<()> {
@@ -1163,27 +1454,33 @@ mod test {
         }
         let desc = |props: &HashMap<Cow<'static, str>, OwnedVariant>| {
             props
-                .get("accessible-desc")
+                .get(MenuProperty::AccessibleDesc.as_str())
+                .map(|v| String::try_from(v.try_clone().unwrap()).unwrap())
+        };
+        let updated_desc = |props: &HashMap<MenuProperty, OwnedVariant>| {
+            props
+                .get(&MenuProperty::AccessibleDesc)
                 .map(|v| String::try_from(v.try_clone().unwrap()).unwrap())
         };
 
         // Empty (the default) sends nothing, so existing menus are unchanged.
-        assert_eq!(desc(&raw("").to_dbus_map(&[])), None);
-        let props = raw("Opens the window").to_dbus_map(&[]);
+        assert_eq!(desc(&raw("").to_dbus_map(&PropertyFilter::default())), None);
+        let props = raw("Opens the window").to_dbus_map(&PropertyFilter::default());
         assert_eq!(desc(&props).as_deref(), Some("Opens the window"));
         // A property filter that leaves it out drops it.
         assert_eq!(
-            desc(&raw("Opens the window").to_dbus_map(&["label".into()])),
+            desc(&raw("Opens the window").to_dbus_map(&PropertyFilter::from_names(["label"]))),
             None
         );
 
         // Changing it is reported as an update; clearing it as a removal.
         let (updated, removed) = raw("a").diff(&raw("b")).expect("changed");
-        assert_eq!(desc(&updated).as_deref(), Some("b"));
+        assert_eq!(updated_desc(&updated).as_deref(), Some("b"));
         assert!(removed.is_empty());
         let (updated, removed) = raw("a").diff(&raw("")).expect("cleared");
         assert!(updated.is_empty());
-        assert_eq!(removed, vec![Cow::from("accessible-desc")]);
+        assert!(removed.contains(MenuProperty::AccessibleDesc));
+        assert_eq!(removed.len(), 1);
         assert!(raw("a").diff(&raw("a")).is_none());
 
         let check: RawMenuItem<()> = CheckmarkItem {
@@ -1192,7 +1489,7 @@ mod test {
         }
         .into();
         assert_eq!(
-            desc(&check.to_dbus_map(&[])).as_deref(),
+            desc(&check.to_dbus_map(&PropertyFilter::default())).as_deref(),
             Some("Current choice")
         );
         let sub: RawMenuItem<()> = SubMenu {
@@ -1200,9 +1497,14 @@ mod test {
             ..Default::default()
         }
         .into();
-        assert_eq!(desc(&sub.to_dbus_map(&[])).as_deref(), Some("More"));
+        assert_eq!(
+            desc(&sub.to_dbus_map(&PropertyFilter::default())).as_deref(),
+            Some("More")
+        );
         // An empty submenu still advertises itself as a submenu.
-        assert!(sub.to_dbus_map(&[]).contains_key("children-display"));
+        assert!(sub
+            .to_dbus_map(&PropertyFilter::default())
+            .contains_key("children-display"));
     }
 
     #[test]

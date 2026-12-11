@@ -11,6 +11,7 @@ use zbus::{object_server::SignalEmitter, Connection};
 use zbus::{ObjectPath, OwnedVariant, Type, Variant};
 
 use crate::compat::task_local;
+use crate::menu::{MenuProperty, PropertyFilter, PropertySet};
 use crate::service::{Service, State};
 use crate::{Icon, ToolTip, Tray};
 
@@ -671,7 +672,7 @@ impl<T: Tray> DbusMenu<T> {
         &self,
         parent_id: i32,
         recursion_depth: i32,
-        property_names: Vec<String>,
+        property_filter: PropertyFilter,
     ) -> zbus::fdo::Result<(u32, Layout)> {
         self.0
             .lock_state(false, async |state| {
@@ -682,7 +683,7 @@ impl<T: Tray> DbusMenu<T> {
                     } else {
                         Some(recursion_depth as usize)
                     },
-                    property_names,
+                    &property_filter,
                 );
                 tree.map(|tree| (state.revision, tree))
                     .ok_or_else(|| zbus::fdo::Error::InvalidArgs("parentId not found".to_string()))
@@ -693,18 +694,18 @@ impl<T: Tray> DbusMenu<T> {
     async fn get_group_properties(
         &self,
         ids: Vec<i32>,
-        property_names: Vec<String>,
+        property_filter: PropertyFilter,
     ) -> zbus::fdo::Result<Vec<(i32, HashMap<Cow<'static, str>, OwnedVariant>)>> {
         self.0
             .lock_state(false, async |state| {
                 if ids.is_empty() {
-                    Ok(state.get_all_item(&property_names))
+                    Ok(state.get_all_item(&property_filter))
                 } else {
                     Ok(ids
                         .into_iter()
                         .filter_map(|id| {
                             state
-                                .get_menu_item(id, &property_names)
+                                .get_menu_item(id, &property_filter)
                                 .map(|properties| (id, properties))
                         })
                         .collect())
@@ -713,15 +714,20 @@ impl<T: Tray> DbusMenu<T> {
             .await
     }
 
-    async fn get_property(&self, id: i32, name: String) -> zbus::fdo::Result<OwnedVariant> {
+    async fn get_property(&self, id: i32, name: MenuProperty) -> zbus::fdo::Result<OwnedVariant> {
         self.0
             .lock_state(false, async |state| {
+                let filter = PropertyFilter {
+                    valid: PropertySet::empty() + name,
+                    unknown: Default::default(),
+                };
                 state
-                    .get_menu_item(id, &[name])
+                    .get_menu_item(id, &filter)
                     .ok_or_else(|| zbus::fdo::Error::InvalidArgs("id not found".into()))
                     .map(|map| map.into_iter().next().map(|entry| entry.1))
                     .transpose()
                     .unwrap_or_else(|| {
+                        // FIXME: unreachable?
                         Err(zbus::fdo::Error::InvalidArgs("property not found".into()))
                     })
             })
@@ -819,7 +825,10 @@ impl<T: Tray> DbusMenu<T> {
                 for &id in &ids {
                     if id == 0 {
                         state.run_about2show_hook(conn, id).await?;
-                    } else if state.get_menu_item(id, &[]).is_none() {
+                    } else if state
+                        .get_menu_item(id, &PropertyFilter::default())
+                        .is_none()
+                    {
                         // Only checks id exists, don't trigger update
                         not_found_ids.push(id);
                     }
@@ -879,8 +888,8 @@ impl<T: Tray> DbusMenu<T> {
     #[zbus(signal)]
     pub async fn items_properties_updated(
         ctxt: &SignalEmitter<'_>,
-        updated_props: Vec<(i32, HashMap<Cow<'static, str>, OwnedVariant>)>,
-        removed_props: Vec<(i32, Vec<Cow<'static, str>>)>,
+        updated_props: Vec<(i32, HashMap<MenuProperty, OwnedVariant>)>,
+        removed_props: Vec<(i32, PropertySet)>,
     ) -> zbus::Result<()>;
 
     #[zbus(signal)]

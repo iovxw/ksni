@@ -437,8 +437,8 @@ impl<T: Tray> State<T> {
 struct MenuDiff<T> {
     menu: HashMap<i32, MenuItemEntry<T>>,
     changed_parents: Vec<i32>,
-    updated_props: Vec<(i32, HashMap<Cow<'static, str>, OwnedVariant>)>,
-    removed_props: Vec<(i32, Vec<Cow<'static, str>>)>,
+    updated_props: Vec<(i32, HashMap<menu::MenuProperty, OwnedVariant>)>,
+    removed_props: Vec<(i32, menu::PropertySet)>,
 }
 
 /// Build the next menu while keeping the ids of unchanged items.
@@ -675,7 +675,7 @@ impl<T: Tray> State<T> {
         &self,
         parent_id: i32,
         recursion_depth: Option<usize>,
-        property_filter: Vec<String>,
+        property_filter: &menu::PropertyFilter,
     ) -> Option<Layout> {
         if !self.menu.contains_key(&parent_id) {
             return None;
@@ -698,7 +698,7 @@ impl<T: Tray> State<T> {
 
                 let layout = Layout {
                     id,
-                    properties: entry.item.to_dbus_map(&property_filter),
+                    properties: entry.item.to_dbus_map(property_filter),
                     children,
                 };
 
@@ -728,7 +728,7 @@ impl<T: Tray> State<T> {
 
     pub fn get_all_item(
         &self,
-        property_filter: &[String],
+        property_filter: &menu::PropertyFilter,
     ) -> Vec<(i32, HashMap<Cow<'static, str>, OwnedVariant>)> {
         let mut items: Vec<_> = self
             .menu
@@ -742,7 +742,7 @@ impl<T: Tray> State<T> {
     pub fn get_menu_item(
         &self,
         id: i32,
-        property_filter: &[String],
+        property_filter: &menu::PropertyFilter,
     ) -> Option<HashMap<Cow<'static, str>, OwnedVariant>> {
         self.menu
             .get(&id)
@@ -919,7 +919,8 @@ mod tests {
     use super::{Service, State};
     #[cfg(feature = "zruntime")]
     use crate::compat::zruntime_test;
-    use crate::{menu::StandardItem, Tray};
+    use crate::menu::{PropertyFilter, StandardItem};
+    use crate::Tray;
     #[cfg(feature = "zruntime")]
     use macro_rules_attribute::apply;
     use zbus::OwnedVariant;
@@ -1058,8 +1059,12 @@ mod tests {
         }
         assert_eq!(service.next_item_id, len);
 
-        assert!(service.get_menu_item(-1, &[]).is_none());
-        assert!(service.get_menu_item(len, &[]).is_none());
+        assert!(service
+            .get_menu_item(-1, &PropertyFilter::default())
+            .is_none());
+        assert!(service
+            .get_menu_item(len, &PropertyFilter::default())
+            .is_none());
     }
 
     #[test]
@@ -1067,7 +1072,7 @@ mod tests {
         let service = Service::new(TestTray).state;
         let service = blocking_lock_service(&service);
 
-        let all = service.get_all_item(&[]);
+        let all = service.get_all_item(&PropertyFilter::default());
         let len = service.menu.len();
         assert_eq!(all.len(), len);
         assert_eq!(
@@ -1075,7 +1080,12 @@ mod tests {
             (0..len as i32).collect::<Vec<_>>()
         );
         for (id, properties) in all {
-            assert_eq!(properties, service.get_menu_item(id, &[]).unwrap());
+            assert_eq!(
+                properties,
+                service
+                    .get_menu_item(id, &PropertyFilter::default())
+                    .unwrap()
+            );
         }
     }
 
@@ -1292,7 +1302,7 @@ mod tests {
         let service = blocking_lock_service(&service);
 
         let layout = service
-            .build_layout(0, Some(0), Vec::new())
+            .build_layout(0, Some(0), &PropertyFilter::default())
             .expect("root layout should exist");
 
         assert_eq!(layout.id, 0);
@@ -1583,7 +1593,11 @@ mod tests {
         let service = blocking_lock_service(&service);
 
         let layout = service
-            .build_layout(0, None, vec!["label".into(), "children-display".into()])
+            .build_layout(
+                0,
+                None,
+                &PropertyFilter::from_names(["label", "children-display"]),
+            )
             .expect("root layout should exist");
 
         assert_eq!(
@@ -1986,7 +2000,7 @@ mod tests {
         let service = blocking_lock_service(&service);
 
         let mut layout = service
-            .build_layout(0, None, vec!["label".into()])
+            .build_layout(0, None, &PropertyFilter::from_names(["label"]))
             .expect("root layout should exist");
 
         // the deepest item lable is DEPTH, so we use ..=
@@ -2008,7 +2022,7 @@ mod tests {
         let service = blocking_lock_service(&service);
 
         let layout = service
-            .build_layout(0, Some(1), Vec::new())
+            .build_layout(0, Some(1), &PropertyFilter::default())
             .expect("root layout should exist");
         let root_children = layout_children(&layout);
 
@@ -2036,7 +2050,11 @@ mod tests {
         let service = blocking_lock_service(&service);
 
         let layout = service
-            .build_layout(0, None, vec!["label".into(), "children-display".into()])
+            .build_layout(
+                0,
+                None,
+                &PropertyFilter::from_names(["label", "children-display"]),
+            )
             .expect("root layout should exist");
         let root_children = layout_children(&layout);
 
@@ -2081,7 +2099,11 @@ mod tests {
         let service = blocking_lock_service(&service);
 
         let root_layout = service
-            .build_layout(0, None, vec!["label".into(), "children-display".into()])
+            .build_layout(
+                0,
+                None,
+                &PropertyFilter::from_names(["label", "children-display"]),
+            )
             .expect("root layout should exist");
         let root_submenu =
             find_layout_by_label(&root_layout, "root-submenu").expect("root submenu should exist");
@@ -2090,7 +2112,7 @@ mod tests {
             .build_layout(
                 root_submenu.id,
                 None,
-                vec!["label".into(), "children-display".into()],
+                &PropertyFilter::from_names(["label", "children-display"]),
             )
             .expect("submenu layout should exist");
         let subtree_children = layout_children(&layout);
@@ -2122,7 +2144,9 @@ mod tests {
         let service = Service::new(TestTray).state;
         let service = blocking_lock_service(&service);
 
-        assert!(service.build_layout(999, None, Vec::new()).is_none());
+        assert!(service
+            .build_layout(999, None, &PropertyFilter::default())
+            .is_none());
     }
 
     #[test]
@@ -2131,7 +2155,11 @@ mod tests {
         let service = blocking_lock_service(&service);
 
         let layout = service
-            .build_layout(0, None, vec!["children-display".into()])
+            .build_layout(
+                0,
+                None,
+                &PropertyFilter::from_names(["children-display"]),
+            )
             .expect("root layout should exist");
         let root_children = layout_children(&layout);
 
@@ -2163,7 +2191,7 @@ mod tests {
         let service = blocking_lock_service(&service);
 
         let layout = service
-            .build_layout(0, None, vec!["label".into()])
+            .build_layout(0, None, &PropertyFilter::from_names(["label"]))
             .expect("root layout should exist");
         let root_children = layout_children(&layout);
 
@@ -2183,7 +2211,9 @@ mod tests {
         let service = Service::new(TestTray).state;
         let service = blocking_lock_service(&service);
 
-        assert!(service.get_menu_item(999, &[]).is_none());
+        assert!(service
+            .get_menu_item(999, &PropertyFilter::default())
+            .is_none());
     }
 
     #[test]
@@ -2192,13 +2222,17 @@ mod tests {
         let service = blocking_lock_service(&service);
 
         let root_layout = service
-            .build_layout(0, None, vec!["label".into(), "children-display".into()])
+            .build_layout(
+                0,
+                None,
+                &PropertyFilter::from_names(["label", "children-display"]),
+            )
             .expect("root layout should exist");
         let root_submenu =
             find_layout_by_label(&root_layout, "root-submenu").expect("root-submenu should exist");
 
         let properties = service
-            .get_menu_item(root_submenu.id, &[])
+            .get_menu_item(root_submenu.id, &PropertyFilter::default())
             .expect("root-submenu should exist");
 
         assert_eq!(
@@ -2216,13 +2250,20 @@ mod tests {
         let service = blocking_lock_service(&service);
 
         let root_layout = service
-            .build_layout(0, None, vec!["label".into(), "children-display".into()])
+            .build_layout(
+                0,
+                None,
+                &PropertyFilter::from_names(["label", "children-display"]),
+            )
             .expect("root layout should exist");
         let root_submenu =
             find_layout_by_label(&root_layout, "root-submenu").expect("root-submenu should exist");
 
         let properties = service
-            .get_menu_item(root_submenu.id, &["label".to_string()])
+            .get_menu_item(
+                root_submenu.id,
+                &PropertyFilter::from_names(["label"]),
+            )
             .expect("root-submenu should exist");
 
         assert_eq!(properties, properties! { "label" => "root-submenu" });
@@ -2234,13 +2275,20 @@ mod tests {
         let service = blocking_lock_service(&service);
 
         let root_layout = service
-            .build_layout(0, None, vec!["label".into(), "children-display".into()])
+            .build_layout(
+                0,
+                None,
+                &PropertyFilter::from_names(["label", "children-display"]),
+            )
             .expect("root layout should exist");
         let root_submenu =
             find_layout_by_label(&root_layout, "root-submenu").expect("root-submenu should exist");
 
         let properties = service
-            .get_menu_item(root_submenu.id, &["children-display".to_string()])
+            .get_menu_item(
+                root_submenu.id,
+                &PropertyFilter::from_names(["children-display"]),
+            )
             .expect("root-submenu should exist");
 
         assert_eq!(properties, properties! { "children-display" => "submenu" });
@@ -2252,12 +2300,16 @@ mod tests {
         let service = blocking_lock_service(&service);
 
         let root_layout = service
-            .build_layout(0, None, vec!["label".into(), "children-display".into()])
+            .build_layout(
+                0,
+                None,
+                &PropertyFilter::from_names(["label", "children-display"]),
+            )
             .expect("root layout should exist");
         let item = find_layout_by_label(&root_layout, "item").expect("item should exist");
 
         let properties = service
-            .get_menu_item(item.id, &[])
+            .get_menu_item(item.id, &PropertyFilter::default())
             .expect("item should exist");
 
         assert_eq!(properties, properties! { "label" => "item" });

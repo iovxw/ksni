@@ -7,11 +7,11 @@ mod helper;
 #[cfg_attr(docsrs, doc(cfg(feature = "blocking")))]
 pub use helper::Node;
 
-use std::borrow::Cow;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
+use rustc_hash::FxHashMap;
 use serde::Serialize;
 use zbus::{OwnedVariant, Str, Type, Variant};
 
@@ -702,6 +702,22 @@ impl zbus::Basic for MenuProperty {
     const SIGNATURE_STR: &'static str = <&str as zbus::Basic>::SIGNATURE_STR;
 }
 
+impl<'a> From<MenuProperty> for Variant<'a> {
+    fn from(value: MenuProperty) -> Self {
+        value.as_str().into()
+    }
+}
+
+impl<'a> TryFrom<Variant<'a>> for MenuProperty {
+    type Error = zbus::Error;
+
+    fn try_from(value: Variant<'a>) -> Result<Self, Self::Error> {
+        let name = Str::try_from(value)?;
+        Self::from_name(name.as_str())
+            .ok_or_else(|| zbus::Error::Failure(format!("unknown dbusmenu property: {name}")))
+    }
+}
+
 impl serde::Serialize for MenuProperty {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -892,10 +908,7 @@ macro_rules! if_not_default_then_insert {
     };
     ($map: ident, $item: ident, $default: ident, $filter: ident, $prop: expr, $field: ident, $to_refarg: tt) => {
         if $filter.contains($prop) && $item.$field != $default.$field {
-            $map.insert(
-                $prop.as_str().into(),
-                OwnedVariant::from($to_refarg($item.$field.clone())),
-            );
+            $map.insert($prop, OwnedVariant::from($to_refarg($item.$field.clone())));
         }
     };
 }
@@ -955,11 +968,11 @@ impl<T> RawMenuItem<T> {
     pub(crate) fn to_dbus_map(
         &self,
         property_filter: &PropertyFilter,
-    ) -> HashMap<Cow<'static, str>, OwnedVariant> {
-        let mut properties: HashMap<Cow<'static, str>, OwnedVariant> = HashMap::new();
+    ) -> FxHashMap<MenuProperty, OwnedVariant> {
+        let mut properties: FxHashMap<MenuProperty, OwnedVariant> = FxHashMap::default();
         if self.is_submenu && property_filter.contains(MenuProperty::ChildrenDisplay) {
             properties.insert(
-                MenuProperty::ChildrenDisplay.as_str().into(),
+                MenuProperty::ChildrenDisplay,
                 Str::from_static("submenu").into(),
             );
         }
@@ -1073,9 +1086,9 @@ impl<T> RawMenuItem<T> {
     pub(crate) fn diff(
         &self,
         other: &Self,
-    ) -> Option<(HashMap<MenuProperty, OwnedVariant>, PropertySet)> {
+    ) -> Option<(FxHashMap<MenuProperty, OwnedVariant>, PropertySet)> {
         let default = Self::default();
-        let mut updated_props: HashMap<MenuProperty, OwnedVariant> = HashMap::new();
+        let mut updated_props: FxHashMap<MenuProperty, OwnedVariant> = FxHashMap::default();
         let mut removed_props = PropertySet::empty();
         if self.r#type != other.r#type {
             if other.r#type == default.r#type {
@@ -1449,12 +1462,12 @@ mod test {
             }
             .into()
         }
-        let desc = |props: &HashMap<Cow<'static, str>, OwnedVariant>| {
+        let desc = |props: &FxHashMap<MenuProperty, OwnedVariant>| {
             props
-                .get(MenuProperty::AccessibleDesc.as_str())
+                .get(&MenuProperty::AccessibleDesc)
                 .map(|v| String::try_from(v.try_clone().unwrap()).unwrap())
         };
-        let updated_desc = |props: &HashMap<MenuProperty, OwnedVariant>| {
+        let updated_desc = |props: &FxHashMap<MenuProperty, OwnedVariant>| {
             props
                 .get(&MenuProperty::AccessibleDesc)
                 .map(|v| String::try_from(v.try_clone().unwrap()).unwrap())
@@ -1501,7 +1514,18 @@ mod test {
         // An empty submenu still advertises itself as a submenu.
         assert!(sub
             .to_dbus_map(&PropertyFilter::default())
-            .contains_key("children-display"));
+            .contains_key(&MenuProperty::ChildrenDisplay));
+    }
+
+    #[test]
+    fn test_menu_property_variant_roundtrip() {
+        for idx in 0..MenuProperty::COUNT {
+            let prop = MenuProperty::from_index(idx).expect("valid property index");
+            let variant = Variant::from(prop);
+            assert_eq!(MenuProperty::try_from(variant).unwrap(), prop);
+        }
+
+        assert!(MenuProperty::try_from(Variant::from("not-a-property")).is_err());
     }
 
     #[test]

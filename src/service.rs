@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use futures_util::{future::Either, StreamExt};
 use pastey::paste;
+use rustc_hash::FxHashMap;
 use zbus::fdo::DBusProxy;
 use zbus::object_server::SignalEmitter;
 use zbus::Connection;
@@ -180,7 +181,7 @@ pub(crate) async fn run<T: Tray>(
 
 pub(crate) struct State<T> {
     pub tray: T,
-    menu: HashMap<i32, MenuItemEntry<T>>,
+    menu: FxHashMap<i32, MenuItemEntry<T>>,
     next_item_id: i32,
     prop_monitor: PropertiesMonitor,
     pub revision: u32,
@@ -223,7 +224,7 @@ impl<T: Tray> Service<T> {
             ids.push(id);
         }
 
-        let mut menu = HashMap::with_capacity(flat_menu.len());
+        let mut menu = FxHashMap::with_capacity_and_hasher(flat_menu.len(), Default::default());
         for (index, (item, children)) in flat_menu.into_iter().enumerate() {
             menu.insert(
                 ids[index],
@@ -435,9 +436,9 @@ impl<T: Tray> State<T> {
 }
 
 struct MenuDiff<T> {
-    menu: HashMap<i32, MenuItemEntry<T>>,
+    menu: FxHashMap<i32, MenuItemEntry<T>>,
     changed_parents: Vec<i32>,
-    updated_props: Vec<(i32, HashMap<menu::MenuProperty, OwnedVariant>)>,
+    updated_props: Vec<(i32, FxHashMap<menu::MenuProperty, OwnedVariant>)>,
     removed_props: Vec<(i32, menu::PropertySet)>,
 }
 
@@ -446,7 +447,7 @@ struct MenuDiff<T> {
 /// `new_flat` is the temporary flatten output, its child values are indices
 /// into `new_flat` and are only used during this function.
 fn diff_menu<T>(
-    old: &HashMap<i32, MenuItemEntry<T>>,
+    old: &FxHashMap<i32, MenuItemEntry<T>>,
     new_flat: Vec<(menu::RawMenuItem<T>, Vec<usize>)>,
     next_item_id: &mut i32,
 ) -> MenuDiff<T> {
@@ -506,7 +507,7 @@ fn diff_menu<T>(
         }
     }
 
-    let mut menu = HashMap::with_capacity(new_flat.len());
+    let mut menu = FxHashMap::with_capacity_and_hasher(new_flat.len(), Default::default());
     for (index, (item, children)) in new_flat.into_iter().enumerate() {
         menu.insert(
             ids[index],
@@ -532,7 +533,7 @@ fn diff_menu<T>(
 /// Align the children of one parent. Returns, for every new child, the id of
 /// the old child it reuses.
 fn match_children<T>(
-    old: &HashMap<i32, MenuItemEntry<T>>,
+    old: &FxHashMap<i32, MenuItemEntry<T>>,
     old_children: &[i32],
     new_flat: &[(menu::RawMenuItem<T>, Vec<usize>)],
     new_children: &[usize],
@@ -641,7 +642,7 @@ fn match_children<T>(
 /// same kind of entry. Anything else is treated as removed/inserted.
 #[allow(clippy::too_many_arguments)]
 fn pair_gap<T>(
-    old: &HashMap<i32, MenuItemEntry<T>>,
+    old: &FxHashMap<i32, MenuItemEntry<T>>,
     old_children: &[i32],
     new_flat: &[(menu::RawMenuItem<T>, Vec<usize>)],
     new_children: &[usize],
@@ -729,7 +730,7 @@ impl<T: Tray> State<T> {
     pub fn get_all_item(
         &self,
         property_filter: &menu::PropertyFilter,
-    ) -> Vec<(i32, HashMap<Cow<'static, str>, OwnedVariant>)> {
+    ) -> Vec<(i32, FxHashMap<menu::MenuProperty, OwnedVariant>)> {
         let mut items: Vec<_> = self
             .menu
             .iter()
@@ -743,7 +744,7 @@ impl<T: Tray> State<T> {
         &self,
         id: i32,
         property_filter: &menu::PropertyFilter,
-    ) -> Option<HashMap<Cow<'static, str>, OwnedVariant>> {
+    ) -> Option<FxHashMap<menu::MenuProperty, OwnedVariant>> {
         self.menu
             .get(&id)
             .map(|entry| entry.item.to_dbus_map(property_filter))
@@ -919,7 +920,7 @@ mod tests {
     use super::{Service, State};
     #[cfg(feature = "zruntime")]
     use crate::compat::zruntime_test;
-    use crate::menu::{PropertyFilter, StandardItem};
+    use crate::menu::{MenuProperty, PropertyFilter, StandardItem};
     use crate::Tray;
     #[cfg(feature = "zruntime")]
     use macro_rules_attribute::apply;
@@ -1007,11 +1008,12 @@ mod tests {
     }
 
     macro_rules! properties {
-        () => {{ std::collections::HashMap::new() }};
+        () => {{ rustc_hash::FxHashMap::default() }};
 
         ( $( $key:expr => $value:expr ),* $(,)? ) => {{
-            let mut map = std::collections::HashMap::with_capacity(
-                const { repetition_utils!(@count $($key),*) }
+            let mut map = rustc_hash::FxHashMap::with_capacity_and_hasher(
+                const { repetition_utils!(@count $($key),*) },
+                Default::default()
             );
             $(
                 let value = zbus::Variant::from($value).try_into_owned().unwrap();
@@ -1027,7 +1029,7 @@ mod tests {
     ) -> Option<crate::dbus_interface::Layout> {
         if layout
             .properties
-            .get("label")
+            .get(&MenuProperty::Label)
             .and_then(|value| value.clone().try_into().ok())
             == Some(label.to_string())
         {
@@ -1308,7 +1310,7 @@ mod tests {
         assert_eq!(layout.id, 0);
         assert_eq!(
             layout.properties,
-            properties! { "children-display" => "submenu" }
+            properties! { MenuProperty::ChildrenDisplay => "submenu" }
         );
         assert!(
             layout.children.is_empty(),
@@ -1604,65 +1606,65 @@ mod tests {
             layout,
             crate::dbus_interface::Layout {
                 id: 0,
-                properties: properties! { "children-display" => "submenu" },
+                properties: properties! { MenuProperty::ChildrenDisplay => "submenu" },
                 children: vec![
                     crate::dbus_interface::Layout {
                         id: 1,
                         properties: properties! {
-                            "label" => "0",
-                            "children-display" => "submenu",
+                            MenuProperty::Label => "0",
+                            MenuProperty::ChildrenDisplay => "submenu",
                         },
                         children: vec![
                             crate::dbus_interface::Layout {
                                 id: 2,
-                                properties: properties! { "label" => "0.0" },
+                                properties: properties! { MenuProperty::Label => "0.0" },
                                 children: vec![],
                             }
                             .into(),
                             crate::dbus_interface::Layout {
                                 id: 3,
                                 properties: properties! {
-                                    "label" => "0.1",
-                                    "children-display" => "submenu",
+                                    MenuProperty::Label => "0.1",
+                                    MenuProperty::ChildrenDisplay => "submenu",
                                 },
                                 children: vec![
                                     crate::dbus_interface::Layout {
                                         id: 4,
-                                        properties: properties! { "label" => "0.1.0" },
+                                        properties: properties! { MenuProperty::Label => "0.1.0" },
                                         children: vec![],
                                     }
                                     .into(),
                                     crate::dbus_interface::Layout {
                                         id: 5,
                                         properties: properties! {
-                                            "label" => "0.1.1",
-                                            "children-display" => "submenu",
+                                            MenuProperty::Label => "0.1.1",
+                                            MenuProperty::ChildrenDisplay => "submenu",
                                         },
                                         children: vec![
                                             crate::dbus_interface::Layout {
                                                 id: 6,
-                                                properties: properties! { "label" => "0.1.1.0" },
+                                                properties: properties! { MenuProperty::Label => "0.1.1.0" },
                                                 children: vec![],
                                             }
                                             .into(),
                                             crate::dbus_interface::Layout {
                                                 id: 7,
                                                 properties: properties! {
-                                                    "label" => "0.1.1.1",
-                                                    "children-display" => "submenu",
+                                                    MenuProperty::Label => "0.1.1.1",
+                                                    MenuProperty::ChildrenDisplay => "submenu",
                                                 },
                                                 children: vec![
                                                     crate::dbus_interface::Layout {
                                                         id: 8,
                                                         properties: properties! {
-                                                            "label" => "0.1.1.1.0",
-                                                            "children-display" => "submenu",
+                                                            MenuProperty::Label => "0.1.1.1.0",
+                                                            MenuProperty::ChildrenDisplay => "submenu",
                                                         },
                                                         children: vec![
                                                             crate::dbus_interface::Layout {
                                                                 id: 9,
                                                                 properties: properties! {
-                                                                    "label" => "0.1.1.1.0.0"
+                                                                    MenuProperty::Label => "0.1.1.1.0.0"
                                                                 },
                                                                 children: vec![],
                                                             }
@@ -1670,14 +1672,14 @@ mod tests {
                                                             crate::dbus_interface::Layout {
                                                                 id: 10,
                                                                 properties: properties! {
-                                                                    "label" => "0.1.1.1.0.1",
-                                                                    "children-display" => "submenu",
+                                                                    MenuProperty::Label => "0.1.1.1.0.1",
+                                                                    MenuProperty::ChildrenDisplay => "submenu",
                                                                 },
                                                                 children: vec![
                                                                     crate::dbus_interface::Layout {
                                                                         id: 11,
                                                                         properties: properties! {
-                                                                            "label" =>
+                                                                            MenuProperty::Label =>
                                                                                 "0.1.1.1.0.1.0"
                                                                         },
                                                                         children: vec![],
@@ -1692,7 +1694,7 @@ mod tests {
                                                     crate::dbus_interface::Layout {
                                                         id: 12,
                                                         properties: properties! {
-                                                            "label" => "0.1.1.1.1"
+                                                            MenuProperty::Label => "0.1.1.1.1"
                                                         },
                                                         children: vec![],
                                                     }
@@ -1702,7 +1704,7 @@ mod tests {
                                             .into(),
                                             crate::dbus_interface::Layout {
                                                 id: 13,
-                                                properties: properties! { "label" => "0.1.1.2" },
+                                                properties: properties! { MenuProperty::Label => "0.1.1.2" },
                                                 children: vec![],
                                             }
                                             .into(),
@@ -1711,7 +1713,7 @@ mod tests {
                                     .into(),
                                     crate::dbus_interface::Layout {
                                         id: 14,
-                                        properties: properties! { "label" => "0.1.2" },
+                                        properties: properties! { MenuProperty::Label => "0.1.2" },
                                         children: vec![],
                                     }
                                     .into(),
@@ -1720,19 +1722,19 @@ mod tests {
                             .into(),
                             crate::dbus_interface::Layout {
                                 id: 15,
-                                properties: properties! { "label" => "0.2" },
+                                properties: properties! { MenuProperty::Label => "0.2" },
                                 children: vec![],
                             }
                             .into(),
                             crate::dbus_interface::Layout {
                                 id: 16,
                                 properties: properties! {
-                                    "label" => "0.3",
-                                    "children-display" => "submenu",
+                                    MenuProperty::Label => "0.3",
+                                    MenuProperty::ChildrenDisplay => "submenu",
                                 },
                                 children: vec![crate::dbus_interface::Layout {
                                     id: 17,
-                                    properties: properties! { "label" => "0.3.0" },
+                                    properties: properties! { MenuProperty::Label => "0.3.0" },
                                     children: vec![],
                                 }
                                 .into(),],
@@ -1743,51 +1745,51 @@ mod tests {
                     .into(),
                     crate::dbus_interface::Layout {
                         id: 18,
-                        properties: properties! { "label" => "1" },
+                        properties: properties! { MenuProperty::Label => "1" },
                         children: vec![],
                     }
                     .into(),
                     crate::dbus_interface::Layout {
                         id: 19,
                         properties: properties! {
-                            "label" => "2",
-                            "children-display" => "submenu",
+                            MenuProperty::Label => "2",
+                            MenuProperty::ChildrenDisplay => "submenu",
                         },
                         children: vec![
                             crate::dbus_interface::Layout {
                                 id: 20,
-                                properties: properties! { "label" => "2.0" },
+                                properties: properties! { MenuProperty::Label => "2.0" },
                                 children: vec![],
                             }
                             .into(),
                             crate::dbus_interface::Layout {
                                 id: 21,
                                 properties: properties! {
-                                    "label" => "2.1",
-                                    "children-display" => "submenu",
+                                    MenuProperty::Label => "2.1",
+                                    MenuProperty::ChildrenDisplay => "submenu",
                                 },
                                 children: vec![
                                     crate::dbus_interface::Layout {
                                         id: 22,
-                                        properties: properties! { "label" => "2.1.0" },
+                                        properties: properties! { MenuProperty::Label => "2.1.0" },
                                         children: vec![],
                                     }
                                     .into(),
                                     crate::dbus_interface::Layout {
                                         id: 23,
-                                        properties: properties! { "label" => "2.1.1" },
+                                        properties: properties! { MenuProperty::Label => "2.1.1" },
                                         children: vec![],
                                     }
                                     .into(),
                                     crate::dbus_interface::Layout {
                                         id: 24,
                                         properties: properties! {
-                                            "label" => "2.1.2",
-                                            "children-display" => "submenu",
+                                            MenuProperty::Label => "2.1.2",
+                                            MenuProperty::ChildrenDisplay => "submenu",
                                         },
                                         children: vec![crate::dbus_interface::Layout {
                                             id: 25,
-                                            properties: properties! { "label" => "2.1.2.0" },
+                                            properties: properties! { MenuProperty::Label => "2.1.2.0" },
                                             children: vec![],
                                         }
                                         .into(),],
@@ -1798,7 +1800,7 @@ mod tests {
                             .into(),
                             crate::dbus_interface::Layout {
                                 id: 26,
-                                properties: properties! { "label" => "2.2" },
+                                properties: properties! { MenuProperty::Label => "2.2" },
                                 children: vec![],
                             }
                             .into(),
@@ -1808,47 +1810,47 @@ mod tests {
                     crate::dbus_interface::Layout {
                         id: 27,
                         properties: properties! {
-                            "label" => "3",
-                            "children-display" => "submenu",
+                            MenuProperty::Label => "3",
+                            MenuProperty::ChildrenDisplay => "submenu",
                         },
                         children: vec![
                             crate::dbus_interface::Layout {
                                 id: 28,
                                 properties: properties! {
-                                    "label" => "3.0",
-                                    "children-display" => "submenu",
+                                    MenuProperty::Label => "3.0",
+                                    MenuProperty::ChildrenDisplay => "submenu",
                                 },
                                 children: vec![crate::dbus_interface::Layout {
                                     id: 29,
                                     properties: properties! {
-                                        "label" => "3.0.0",
-                                        "children-display" => "submenu",
+                                        MenuProperty::Label => "3.0.0",
+                                        MenuProperty::ChildrenDisplay => "submenu",
                                     },
                                     children: vec![
                                         crate::dbus_interface::Layout {
                                             id: 30,
-                                            properties: properties! { "label" => "3.0.0.0" },
+                                            properties: properties! { MenuProperty::Label => "3.0.0.0" },
                                             children: vec![],
                                         }
                                         .into(),
                                         crate::dbus_interface::Layout {
                                             id: 31,
-                                            properties: properties! { "label" => "3.0.0.1" },
+                                            properties: properties! { MenuProperty::Label => "3.0.0.1" },
                                             children: vec![],
                                         }
                                         .into(),
                                         crate::dbus_interface::Layout {
                                             id: 32,
                                             properties: properties! {
-                                                "label" => "3.0.0.2",
-                                                "children-display" => "submenu",
+                                                MenuProperty::Label => "3.0.0.2",
+                                                MenuProperty::ChildrenDisplay => "submenu",
                                             },
                                             children: vec![],
                                         }
                                         .into(),
                                         crate::dbus_interface::Layout {
                                             id: 33,
-                                            properties: properties! { "label" => "3.0.0.3" },
+                                            properties: properties! { MenuProperty::Label => "3.0.0.3" },
                                             children: vec![],
                                         }
                                         .into(),
@@ -1859,49 +1861,49 @@ mod tests {
                             .into(),
                             crate::dbus_interface::Layout {
                                 id: 34,
-                                properties: properties! { "label" => "3.1" },
+                                properties: properties! { MenuProperty::Label => "3.1" },
                                 children: vec![],
                             }
                             .into(),
                             crate::dbus_interface::Layout {
                                 id: 35,
                                 properties: properties! {
-                                    "label" => "3.2",
-                                    "children-display" => "submenu",
+                                    MenuProperty::Label => "3.2",
+                                    MenuProperty::ChildrenDisplay => "submenu",
                                 },
                                 children: vec![],
                             }
                             .into(),
                             crate::dbus_interface::Layout {
                                 id: 36,
-                                properties: properties! { "label" => "3.3" },
+                                properties: properties! { MenuProperty::Label => "3.3" },
                                 children: vec![],
                             }
                             .into(),
                             crate::dbus_interface::Layout {
                                 id: 37,
                                 properties: properties! {
-                                    "label" => "3.4",
-                                    "children-display" => "submenu",
+                                    MenuProperty::Label => "3.4",
+                                    MenuProperty::ChildrenDisplay => "submenu",
                                 },
                                 children: vec![
                                     crate::dbus_interface::Layout {
                                         id: 38,
-                                        properties: properties! { "label" => "3.4.0" },
+                                        properties: properties! { MenuProperty::Label => "3.4.0" },
                                         children: vec![],
                                     }
                                     .into(),
                                     crate::dbus_interface::Layout {
                                         id: 39,
-                                        properties: properties! { "label" => "3.4.1" },
+                                        properties: properties! { MenuProperty::Label => "3.4.1" },
                                         children: vec![],
                                     }
                                     .into(),
                                     crate::dbus_interface::Layout {
                                         id: 40,
                                         properties: properties! {
-                                            "label" => "3.4.2",
-                                            "children-display" => "submenu",
+                                            MenuProperty::Label => "3.4.2",
+                                            MenuProperty::ChildrenDisplay => "submenu",
                                         },
                                         children: vec![],
                                     }
@@ -1915,43 +1917,43 @@ mod tests {
                     crate::dbus_interface::Layout {
                         id: 41,
                         properties: properties! {
-                            "label" => "4",
-                            "children-display" => "submenu",
+                            MenuProperty::Label => "4",
+                            MenuProperty::ChildrenDisplay => "submenu",
                         },
                         children: vec![],
                     }
                     .into(),
                     crate::dbus_interface::Layout {
                         id: 42,
-                        properties: properties! { "label" => "5" },
+                        properties: properties! { MenuProperty::Label => "5" },
                         children: vec![],
                     }
                     .into(),
                     crate::dbus_interface::Layout {
                         id: 43,
                         properties: properties! {
-                            "label" => "6",
-                            "children-display" => "submenu",
+                            MenuProperty::Label => "6",
+                            MenuProperty::ChildrenDisplay => "submenu",
                         },
                         children: vec![
                             crate::dbus_interface::Layout {
                                 id: 44,
-                                properties: properties! { "label" => "6.0" },
+                                properties: properties! { MenuProperty::Label => "6.0" },
                                 children: vec![],
                             }
                             .into(),
                             crate::dbus_interface::Layout {
                                 id: 45,
                                 properties: properties! {
-                                    "label" => "6.1",
-                                    "children-display" => "submenu",
+                                    MenuProperty::Label => "6.1",
+                                    MenuProperty::ChildrenDisplay => "submenu",
                                 },
                                 children: vec![],
                             }
                             .into(),
                             crate::dbus_interface::Layout {
                                 id: 46,
-                                properties: properties! { "label" => "6.2" },
+                                properties: properties! { MenuProperty::Label => "6.2" },
                                 children: vec![],
                             }
                             .into(),
@@ -2012,7 +2014,10 @@ mod tests {
                 .try_into()
                 .expect("children should be Layout");
             let label = depth.to_string();
-            assert_eq!(layout.properties, properties! { "label" => label });
+            assert_eq!(
+                layout.properties,
+                properties! { MenuProperty::Label => label }
+            );
         }
     }
 
@@ -2030,13 +2035,13 @@ mod tests {
         assert_eq!(
             root_children[0].properties,
             properties! {
-                "label" => "root-submenu",
-                "children-display" => "submenu",
+                MenuProperty::Label => "root-submenu",
+                MenuProperty::ChildrenDisplay => "submenu",
             }
         );
         assert_eq!(
             root_children[1].properties,
-            properties! { "label" => "item" }
+            properties! { MenuProperty::Label => "item" }
         );
         assert!(
             root_children[0].children.is_empty(),
@@ -2062,13 +2067,13 @@ mod tests {
         assert_eq!(
             root_children[0].properties,
             properties! {
-                "label" => "root-submenu",
-                "children-display" => "submenu",
+                MenuProperty::Label => "root-submenu",
+                MenuProperty::ChildrenDisplay => "submenu",
             }
         );
         assert_eq!(
             root_children[1].properties,
-            properties! { "label" => "item" }
+            properties! { MenuProperty::Label => "item" }
         );
 
         let submenu_children = layout_children(&root_children[0]);
@@ -2076,20 +2081,20 @@ mod tests {
         assert_eq!(
             submenu_children[0].properties,
             properties! {
-                "label" => "nested-submenu",
-                "children-display" => "submenu",
+                MenuProperty::Label => "nested-submenu",
+                MenuProperty::ChildrenDisplay => "submenu",
             }
         );
         assert_eq!(
             submenu_children[1].properties,
-            properties! { "label" => "nested-item" }
+            properties! { MenuProperty::Label => "nested-item" }
         );
 
         let deep_children = layout_children(&submenu_children[0]);
         assert_eq!(deep_children.len(), 1);
         assert_eq!(
             deep_children[0].properties,
-            properties! { "label" => "deep-item" }
+            properties! { MenuProperty::Label => "deep-item" }
         );
     }
 
@@ -2121,21 +2126,21 @@ mod tests {
         assert_eq!(
             layout.properties,
             properties! {
-                "label" => "root-submenu",
-                "children-display" => "submenu",
+                MenuProperty::Label => "root-submenu",
+                MenuProperty::ChildrenDisplay => "submenu",
             }
         );
         assert_eq!(subtree_children.len(), 2);
         assert_eq!(
             subtree_children[0].properties,
             properties! {
-                "label" => "nested-submenu",
-                "children-display" => "submenu",
+                MenuProperty::Label => "nested-submenu",
+                MenuProperty::ChildrenDisplay => "submenu",
             }
         );
         assert_eq!(
             subtree_children[1].properties,
-            properties! { "label" => "nested-item" }
+            properties! { MenuProperty::Label => "nested-item" }
         );
     }
 
@@ -2161,18 +2166,18 @@ mod tests {
 
         assert_eq!(
             layout.properties,
-            properties! { "children-display" => "submenu" }
+            properties! { MenuProperty::ChildrenDisplay => "submenu" }
         );
         assert_eq!(
             root_children[0].properties,
-            properties! { "children-display" => "submenu" }
+            properties! { MenuProperty::ChildrenDisplay => "submenu" }
         );
         assert_eq!(root_children[1].properties, properties! {});
 
         let submenu_children = layout_children(&root_children[0]);
         assert_eq!(
             submenu_children[0].properties,
-            properties! { "children-display" => "submenu" }
+            properties! { MenuProperty::ChildrenDisplay => "submenu" }
         );
         assert_eq!(submenu_children[1].properties, properties! {});
         assert_eq!(
@@ -2194,11 +2199,11 @@ mod tests {
         assert_eq!(layout.properties, properties! {});
         assert_eq!(
             root_children[0].properties,
-            properties! { "label" => "root-submenu" }
+            properties! { MenuProperty::Label => "root-submenu" }
         );
         assert_eq!(
             root_children[1].properties,
-            properties! { "label" => "item" }
+            properties! { MenuProperty::Label => "item" }
         );
     }
 
@@ -2234,8 +2239,8 @@ mod tests {
         assert_eq!(
             properties,
             properties! {
-                "label" => "root-submenu",
-                "children-display" => "submenu",
+                MenuProperty::Label => "root-submenu",
+                MenuProperty::ChildrenDisplay => "submenu",
             }
         );
     }
@@ -2259,7 +2264,10 @@ mod tests {
             .get_menu_item(root_submenu.id, &PropertyFilter::from_names(["label"]))
             .expect("root-submenu should exist");
 
-        assert_eq!(properties, properties! { "label" => "root-submenu" });
+        assert_eq!(
+            properties,
+            properties! { MenuProperty::Label => "root-submenu" }
+        );
     }
 
     #[test]
@@ -2284,7 +2292,10 @@ mod tests {
             )
             .expect("root-submenu should exist");
 
-        assert_eq!(properties, properties! { "children-display" => "submenu" });
+        assert_eq!(
+            properties,
+            properties! { MenuProperty::ChildrenDisplay => "submenu" }
+        );
     }
 
     #[test]
@@ -2305,7 +2316,7 @@ mod tests {
             .get_menu_item(item.id, &PropertyFilter::default())
             .expect("item should exist");
 
-        assert_eq!(properties, properties! { "label" => "item" });
+        assert_eq!(properties, properties! { MenuProperty::Label => "item" });
     }
 
     #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]

@@ -1,10 +1,9 @@
-use std::borrow::Cow;
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwapOption;
 use crossbeam_queue::SegQueue;
+use rustc_hash::FxHashMap;
 use serde::Serialize;
 use zbus::names::InterfaceName;
 use zbus::{object_server::SignalEmitter, Connection};
@@ -575,13 +574,13 @@ compose!(common_members, ayatana_members, impl_for_menu_only_sni);
 compose!(common_members, impl_for_menu_only_sni);
 
 #[derive(Debug, Default, Type, Serialize, PartialEq)]
-pub struct Layout {
-    pub id: i32,
-    pub properties: HashMap<Cow<'static, str>, OwnedVariant>,
+pub(crate) struct Layout {
+    pub(crate) id: i32,
+    pub(crate) properties: FxHashMap<MenuProperty, OwnedVariant>,
     // The construction of OwnedVariant is recursive
     // which may overflow menu with very depth submenu
     // so we use Variant<'static> here
-    pub children: Vec<Variant<'static>>,
+    pub(crate) children: Vec<Variant<'static>>,
 }
 
 impl TryFrom<Variant<'static>> for Layout {
@@ -590,7 +589,7 @@ impl TryFrom<Variant<'static>> for Layout {
         let mut fields = zbus::Structure::try_from(value)?.into_fields();
         Ok(Self {
             id: fields.remove(0).downcast()?,
-            properties: fields.remove(0).downcast::<ItemPropsValueHelper>()?.0,
+            properties: fields.remove(0).downcast()?,
             children: fields.remove(0).downcast()?,
         })
     }
@@ -621,39 +620,6 @@ impl From<Layout> for OwnedVariant {
         Variant::from(s)
             .try_into_owned()
             .expect("Layout should not contains any fd")
-    }
-}
-
-/// FIXME: remove this after `From<zbus::Variant<'_>>` is implemented for `Cow<'_, str>`
-struct ItemPropsValueHelper(HashMap<Cow<'static, str>, OwnedVariant>);
-
-impl<'a> TryFrom<Variant<'a>> for ItemPropsValueHelper {
-    type Error = zbus::Error;
-
-    fn try_from(value: Variant<'a>) -> Result<Self, Self::Error> {
-        if let Variant::Dict(v) = value {
-            v.into_iter()
-                .map(|(key, value)| {
-                    let key = String::try_from(if let Variant::Variant(v) = key {
-                        *v
-                    } else {
-                        key
-                    })
-                    .map(Into::into)?;
-
-                    let value = OwnedVariant::try_from(if let Variant::Variant(v) = value {
-                        *v
-                    } else {
-                        value
-                    })?;
-
-                    Ok((key, value))
-                })
-                .collect::<Result<HashMap<Cow<'static, str>, OwnedVariant>, _>>()
-                .map(ItemPropsValueHelper)
-        } else {
-            Err(Self::Error::IncorrectType)
-        }
     }
 }
 
@@ -695,7 +661,7 @@ impl<T: Tray> DbusMenu<T> {
         &self,
         ids: Vec<i32>,
         property_filter: PropertyFilter,
-    ) -> zbus::fdo::Result<Vec<(i32, HashMap<Cow<'static, str>, OwnedVariant>)>> {
+    ) -> zbus::fdo::Result<Vec<(i32, FxHashMap<MenuProperty, OwnedVariant>)>> {
         self.0
             .lock_state(false, async |state| {
                 if ids.is_empty() {
@@ -888,7 +854,7 @@ impl<T: Tray> DbusMenu<T> {
     #[zbus(signal)]
     pub async fn items_properties_updated(
         ctxt: &SignalEmitter<'_>,
-        updated_props: Vec<(i32, HashMap<MenuProperty, OwnedVariant>)>,
+        updated_props: Vec<(i32, FxHashMap<MenuProperty, OwnedVariant>)>,
         removed_props: Vec<(i32, PropertySet)>,
     ) -> zbus::Result<()>;
 

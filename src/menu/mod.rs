@@ -717,9 +717,8 @@ impl<'de> serde::Deserialize<'de> for MenuProperty {
         D: serde::Deserializer<'de>,
     {
         let name = <std::borrow::Cow<'de, str>>::deserialize(deserializer)?;
-        Self::from_name(&name).ok_or_else(|| {
-            serde::de::Error::custom(format!("unknown dbusmenu property: {name}"))
-        })
+        Self::from_name(&name)
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown dbusmenu property: {name}")))
     }
 }
 
@@ -816,8 +815,7 @@ impl std::ops::SubAssign for PropertySet {
 }
 
 impl zbus::Type for PropertySet {
-    const SIGNATURE: &'static zbus::Signature =
-        <Vec<&str> as zbus::Type>::SIGNATURE;
+    const SIGNATURE: &'static zbus::Signature = <Vec<&str> as zbus::Type>::SIGNATURE;
 }
 
 impl serde::Serialize for PropertySet {
@@ -851,8 +849,7 @@ impl PropertyFilter {
 }
 
 impl zbus::Type for PropertyFilter {
-    const SIGNATURE: &'static zbus::Signature =
-        <Vec<&str> as zbus::Type>::SIGNATURE;
+    const SIGNATURE: &'static zbus::Signature = <Vec<&str> as zbus::Type>::SIGNATURE;
 }
 
 impl<'de> serde::Deserialize<'de> for PropertyFilter {

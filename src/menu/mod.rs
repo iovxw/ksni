@@ -902,17 +902,6 @@ impl<'de> serde::Deserialize<'de> for PropertyFilter {
     }
 }
 
-macro_rules! if_not_default_then_insert {
-    ($map: ident, $item: ident, $default: ident, $filter: ident, $prop: expr, $field: ident) => {
-        if_not_default_then_insert!($map, $item, $default, $filter, $prop, $field, (|r| r));
-    };
-    ($map: ident, $item: ident, $default: ident, $filter: ident, $prop: expr, $field: ident, $to_refarg: tt) => {
-        if $filter.contains($prop) && $item.$field != $default.$field {
-            $map.insert($prop, OwnedVariant::from($to_refarg($item.$field.clone())));
-        }
-    };
-}
-
 impl<T> fmt::Debug for RawMenuItem<T> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "Item {}", self.label)
@@ -965,6 +954,8 @@ impl<T> RawMenuItem<T> {
             && self.is_submenu == other.is_submenu
     }
 
+    /// > To reduce the amount of DBus traffic, a property should only be returned
+    /// > if its value is not the default value.
     pub(crate) fn to_dbus_map(
         &self,
         property_filter: &PropertyFilter,
@@ -978,107 +969,71 @@ impl<T> RawMenuItem<T> {
         }
 
         let default: RawMenuItem<T> = RawMenuItem::default();
-        if_not_default_then_insert!(
-            properties,
-            self,
-            default,
-            property_filter,
-            MenuProperty::Type,
-            r#type
-        );
-        if_not_default_then_insert!(
-            properties,
-            self,
-            default,
-            property_filter,
-            MenuProperty::Label,
-            label,
-            (|r: String| -> Str { r.into() })
-        );
-        if_not_default_then_insert!(
-            properties,
-            self,
-            default,
-            property_filter,
-            MenuProperty::AccessibleDesc,
-            accessible_desc,
-            (|r: String| -> Str { r.into() })
-        );
-        if_not_default_then_insert!(
-            properties,
-            self,
-            default,
-            property_filter,
-            MenuProperty::Enabled,
-            enabled
-        );
-        if_not_default_then_insert!(
-            properties,
-            self,
-            default,
-            property_filter,
-            MenuProperty::Visible,
-            visible
-        );
-        if_not_default_then_insert!(
-            properties,
-            self,
-            default,
-            property_filter,
-            MenuProperty::IconName,
-            icon_name,
-            (|r: String| -> Str { r.into() })
-        );
-        if_not_default_then_insert!(
-            properties,
-            self,
-            default,
-            property_filter,
-            MenuProperty::IconData,
-            icon_data,
-            (|r: Vec<u8>| -> OwnedVariant {
-                Variant::from(r)
-                    .try_into()
-                    .expect("unreachable: Vec<u8> to OwnedVariant")
-            })
-        );
-        if_not_default_then_insert!(
-            properties,
-            self,
-            default,
-            property_filter,
-            MenuProperty::Shortcut,
-            shortcut,
-            (|r: Vec<Vec<String>>| -> OwnedVariant {
-                Variant::from(r)
-                    .try_into()
-                    .expect("unreachable: Vec<Vec<String>> to OwnedVariant")
-            })
-        );
-        if_not_default_then_insert!(
-            properties,
-            self,
-            default,
-            property_filter,
-            MenuProperty::ToggleType,
-            toggle_type
-        );
-        if_not_default_then_insert!(
-            properties,
-            self,
-            default,
-            property_filter,
-            MenuProperty::ToggleState,
-            toggle_state
-        );
-        if_not_default_then_insert!(
-            properties,
-            self,
-            default,
-            property_filter,
-            MenuProperty::Disposition,
-            disposition
-        );
+        if property_filter.contains(MenuProperty::Type) && self.r#type != default.r#type {
+            properties.insert(MenuProperty::Type, OwnedVariant::from(self.r#type));
+        }
+        if property_filter.contains(MenuProperty::Label) && self.label != default.label {
+            properties.insert(
+                MenuProperty::Label,
+                OwnedVariant::from(Str::from(self.label.clone())),
+            );
+        }
+        if property_filter.contains(MenuProperty::AccessibleDesc)
+            && self.accessible_desc != default.accessible_desc
+        {
+            properties.insert(
+                MenuProperty::AccessibleDesc,
+                OwnedVariant::from(Str::from(self.accessible_desc.clone())),
+            );
+        }
+        if property_filter.contains(MenuProperty::Enabled) && self.enabled != default.enabled {
+            properties.insert(MenuProperty::Enabled, OwnedVariant::from(self.enabled));
+        }
+        if property_filter.contains(MenuProperty::Visible) && self.visible != default.visible {
+            properties.insert(MenuProperty::Visible, OwnedVariant::from(self.visible));
+        }
+        if property_filter.contains(MenuProperty::IconName) && self.icon_name != default.icon_name {
+            properties.insert(
+                MenuProperty::IconName,
+                OwnedVariant::from(Str::from(self.icon_name.clone())),
+            );
+        }
+        if property_filter.contains(MenuProperty::IconData) && self.icon_data != default.icon_data {
+            let variant: OwnedVariant = Variant::from(&self.icon_data)
+                .try_into_owned()
+                .expect("unreachable: Vec<u8> to OwnedVariant");
+            properties.insert(MenuProperty::IconData, variant);
+        }
+        if property_filter.contains(MenuProperty::Shortcut) && self.shortcut != default.shortcut {
+            let variant: OwnedVariant = Variant::from(&self.shortcut)
+                .try_into_owned()
+                .expect("unreachable: Vec<Vec<String>> to OwnedVariant");
+            properties.insert(MenuProperty::Shortcut, variant);
+        }
+        if property_filter.contains(MenuProperty::ToggleType)
+            && self.toggle_type != default.toggle_type
+        {
+            properties.insert(
+                MenuProperty::ToggleType,
+                OwnedVariant::from(self.toggle_type),
+            );
+        }
+        if property_filter.contains(MenuProperty::ToggleState)
+            && self.toggle_state != default.toggle_state
+        {
+            properties.insert(
+                MenuProperty::ToggleState,
+                OwnedVariant::from(self.toggle_state),
+            );
+        }
+        if property_filter.contains(MenuProperty::Disposition)
+            && self.disposition != default.disposition
+        {
+            properties.insert(
+                MenuProperty::Disposition,
+                OwnedVariant::from(self.disposition),
+            );
+        }
 
         properties
     }
@@ -1147,7 +1102,8 @@ impl<T> RawMenuItem<T> {
             } else {
                 updated_props.insert(
                     MenuProperty::IconData,
-                    <OwnedVariant as TryFrom<Variant>>::try_from(other.icon_data.clone().into())
+                    Variant::from(&other.icon_data)
+                        .try_into_owned()
                         .expect("unreachable: Vec<u8> to OwnedVariant"),
                 );
             }
@@ -1158,8 +1114,9 @@ impl<T> RawMenuItem<T> {
             } else {
                 updated_props.insert(
                     MenuProperty::Shortcut,
-                    <OwnedVariant as TryFrom<Variant>>::try_from(other.shortcut.clone().into())
-                        .expect("unreachable: Vec<Vec<u8>> to OwnedVariant"),
+                    Variant::from(&other.shortcut)
+                        .try_into_owned()
+                        .expect("unreachable: Vec<Vec<String>> to OwnedVariant"),
                 );
             }
         }

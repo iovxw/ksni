@@ -839,6 +839,39 @@ impl<T: Tray> State<T> {
         Ok(true)
     }
 
+    pub async fn event_group<I>(
+        &mut self,
+        conn: &Connection,
+        events: I,
+    ) -> zbus::fdo::Result<Vec<i32>>
+    where
+        I: IntoIterator<Item = (i32, String)>,
+    {
+        let mut not_found_ids = Vec::new();
+        let mut changed = false;
+
+        for (id, event) in events {
+            let Some(entry) = self.menu.get(&id) else {
+                not_found_ids.push(id);
+                continue;
+            };
+
+            match event.as_str() {
+                "clicked" => {
+                    (entry.item.on_clicked)(&mut self.tray);
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+
+        if changed {
+            self.update(conn).await?;
+        }
+
+        Ok(not_found_ids)
+    }
+
     /// Return `false` if item not found
     pub async fn run_about2show_hook(
         &mut self,

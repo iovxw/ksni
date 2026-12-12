@@ -729,25 +729,31 @@ impl<T: Tray> DbusMenu<T> {
         if events.is_empty() {
             return Err(zbus::fdo::Error::InvalidArgs("Empty events".into()));
         }
-        let events_len = events.len();
-        let last_id = events
-            .last()
-            .expect("`events.is_empty` should been checked")
-            .0;
-        let mut not_found_ids = Vec::with_capacity(events_len);
-        for (id, event_id, data, timestamp) in events {
-            if !self
-                .0
-                .lock_state(event_id == "clicked", async |state| {
-                    state
-                        .event(conn, id == last_id, id, &event_id, data, timestamp)
-                        .await
-                })
-                .await?
-            {
-                not_found_ids.push(id);
-            }
+        if events
+            .iter()
+            .any(|(id, event, _, _)| *id == 0 && event == "clicked")
+        {
+            return Err(zbus::fdo::Error::InvalidArgs(
+                "root menu item is not clickable".to_string(),
+            ));
         }
+
+        let events_len = events.len();
+        // TODO: Consume multiple XDG activation tokens when there are multiple clicked events,
+        // but currently no activation-token sender uses event_group, so the behavior is still unclear.
+        let consume_xdg_token = events.iter().any(|(_, event, _, _)| event == "clicked");
+        let not_found_ids = self
+            .0
+            .lock_state(consume_xdg_token, async |state| {
+                state
+                    .event_group(
+                        conn,
+                        events.into_iter().map(|(id, event, _, _)| (id, event)),
+                    )
+                    .await
+            })
+            .await?;
+
         if not_found_ids.len() == events_len {
             Err(zbus::fdo::Error::InvalidArgs(
                 "None of the id in the events can be found".into(),

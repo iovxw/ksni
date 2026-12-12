@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use futures_util::{future::Either, StreamExt};
 use pastey::paste;
+use rustc_hash::FxHashMap;
 use zbus::fdo::DBusProxy;
 use zbus::object_server::SignalEmitter;
 use zbus::Connection;
@@ -180,10 +181,16 @@ pub(crate) async fn run<T: Tray>(
 
 pub(crate) struct State<T> {
     pub tray: T,
-    flattened_menu: Vec<(menu::RawMenuItem<T>, Vec<usize>)>,
+    menu: FxHashMap<i32, MenuItemEntry<T>>,
+    next_item_id: i32,
     prop_monitor: PropertiesMonitor,
-    item_id_offset: i32,
     pub revision: u32,
+}
+
+struct MenuItemEntry<T> {
+    item: menu::RawMenuItem<T>,
+    /// Child ids in display order.
+    children: Vec<i32>,
 }
 
 pub(crate) struct Service<T> {
@@ -202,14 +209,39 @@ impl<T> Clone for Service<T> {
 
 impl<T: Tray> Service<T> {
     pub fn new(tray: T) -> Self {
-        let flattened_menu = menu::menu_flatten(T::menu(&tray));
+        let flat_menu = menu::menu_flatten(T::menu(&tray));
+        let mut ids = Vec::with_capacity(flat_menu.len());
+        let mut next_item_id: i32 = 1;
+        for index in 0..flat_menu.len() {
+            let id = if index == 0 {
+                // The root item always has id 0.
+                0
+            } else {
+                let id = next_item_id;
+                next_item_id = next_item_id.checked_add(1).expect("id overflow");
+                id
+            };
+            ids.push(id);
+        }
+
+        let mut menu = FxHashMap::with_capacity_and_hasher(flat_menu.len(), Default::default());
+        for (index, (item, children)) in flat_menu.into_iter().enumerate() {
+            menu.insert(
+                ids[index],
+                MenuItemEntry {
+                    item,
+                    children: children.into_iter().map(|child| ids[child]).collect(),
+                },
+            );
+        }
+
         let prop_monitor = PropertiesMonitor::new(&tray);
         Service {
             state: Arc::new(Mutex::new(State {
                 tray,
-                flattened_menu,
+                menu,
+                next_item_id,
                 prop_monitor,
-                item_id_offset: 0,
                 revision: 0,
             })),
             context: Context::new(),
@@ -358,61 +390,41 @@ impl<T: Tray> State<T> {
 
     async fn update_menu(&mut self, conn: &Connection, emit_signals: bool) -> zbus::Result<bool> {
         let new_menu = menu::menu_flatten(self.tray.menu());
-        let mut all_updated_props = Vec::new();
-        let mut all_removed_props = Vec::new();
-        let default = crate::menu::RawMenuItem::default();
-        let mut layout_updated = false;
-        for (index, (old, new)) in self
-            .flattened_menu
-            .iter()
-            .chain(std::iter::repeat(&(default, vec![])))
-            .zip(new_menu.iter())
-            .enumerate()
-        {
-            let (old_item, old_childs) = old;
-            let (new_item, new_childs) = new;
+        let mut next_item_id = self.next_item_id;
+        let diff = diff_menu(&self.menu, new_menu, &mut next_item_id);
+        self.next_item_id = next_item_id;
 
-            if let Some((updated_props, removed_props)) = old_item.diff(new_item) {
-                if !updated_props.is_empty() {
-                    all_updated_props.push((self.index2id(index), updated_props));
-                }
-                if !removed_props.is_empty() {
-                    all_removed_props.push((self.index2id(index), removed_props));
-                }
-            }
-            if old_childs != new_childs {
-                layout_updated = true;
-                break;
-            }
-        }
+        let layout_updated = !diff.changed_parents.is_empty();
+        let prop_updated = !diff.updated_props.is_empty() || !diff.removed_props.is_empty();
 
-        let prop_updated = !all_updated_props.is_empty() || !all_removed_props.is_empty();
-
-        let menu_obj = conn
-            .object_server()
-            .interface::<_, DbusMenu<T>>(MENU_PATH)
-            .await?;
         if layout_updated {
-            // The layout has been changed, bump ID offset to invalidate all items,
-            // which is required to avoid unexpected behaviors on some system tray
-            self.revision += 1;
-            self.item_id_offset += self.flattened_menu.len() as i32;
+            self.revision = self.revision.wrapping_add(1);
         }
-        if emit_signals {
-            if layout_updated {
-                DbusMenu::<T>::layout_updated(menu_obj.signal_emitter(), self.revision, 0).await?;
-            } else if prop_updated {
+
+        if emit_signals && (layout_updated || prop_updated) {
+            let menu_obj = conn
+                .object_server()
+                .interface::<_, DbusMenu<T>>(MENU_PATH)
+                .await?;
+            if prop_updated {
                 DbusMenu::<T>::items_properties_updated(
                     menu_obj.signal_emitter(),
-                    all_updated_props,
-                    all_removed_props,
+                    diff.updated_props,
+                    diff.removed_props,
                 )
                 .await?;
             }
+            if layout_updated {
+                for &parent in &diff.changed_parents {
+                    DbusMenu::<T>::layout_updated(menu_obj.signal_emitter(), self.revision, parent)
+                        .await?;
+                }
+            }
         }
-        // Always update menu_cache since `on_clicked` can be updated
-        // and we can not detect that
-        self.flattened_menu = new_menu;
+
+        // Always replace the cached menu: `on_clicked` closures may change
+        // even when nothing observable changed.
+        self.menu = diff.menu;
         Ok(layout_updated || prop_updated)
     }
 
@@ -421,45 +433,237 @@ impl<T: Tray> State<T> {
         self.update_menu(&conn, true).await?;
         Ok(())
     }
+}
 
-    // Return None if item not exists
-    fn id2index(&self, id: i32) -> Option<usize> {
-        if id < 0 {
-            return None;
+struct MenuDiff<T> {
+    menu: FxHashMap<i32, MenuItemEntry<T>>,
+    changed_parents: Vec<i32>,
+    updated_props: Vec<(i32, FxHashMap<menu::MenuProperty, OwnedVariant>)>,
+    removed_props: Vec<(i32, menu::PropertySet)>,
+}
+
+/// Build the next menu while keeping the ids of unchanged items.
+///
+/// `new_flat` is the temporary flatten output, its child values are indices
+/// into `new_flat` and are only used during this function.
+fn diff_menu<T>(
+    old: &FxHashMap<i32, MenuItemEntry<T>>,
+    new_flat: Vec<(menu::RawMenuItem<T>, Vec<usize>)>,
+    next_item_id: &mut i32,
+) -> MenuDiff<T> {
+    assert!(
+        !new_flat.is_empty(),
+        "flattened menu should have a root item"
+    );
+
+    let mut ids = vec![0; new_flat.len()];
+    let mut changed_parents = Vec::new();
+    let mut updated_props = Vec::new();
+    let mut removed_props = Vec::new();
+
+    // The root item always has id 0.
+    let mut stack = vec![(Some(0i32), 0usize)];
+    while let Some((old_id, new_index)) = stack.pop() {
+        let old_entry = old_id.and_then(|id| old.get(&id));
+        let new_children = &new_flat[new_index].1;
+
+        let matches = match old_entry {
+            Some(old_entry) => {
+                if let Some((updated, removed)) = old_entry.item.diff(&new_flat[new_index].0) {
+                    if !updated.is_empty() {
+                        updated_props.push((old_id.expect("old entry has an id"), updated));
+                    }
+                    if !removed.is_empty() {
+                        removed_props.push((old_id.expect("old entry has an id"), removed));
+                    }
+                }
+                match_children(old, &old_entry.children, &new_flat, new_children)
+            }
+            None => vec![None; new_children.len()],
+        };
+
+        let mut new_child_ids = Vec::with_capacity(new_children.len());
+        for (position, &new_child) in new_children.iter().enumerate() {
+            let id = match matches[position] {
+                Some(old_child_id) => old_child_id,
+                None => {
+                    let id = *next_item_id;
+                    *next_item_id = next_item_id.checked_add(1).expect("id overflow");
+                    id
+                }
+            };
+            ids[new_child] = id;
+            new_child_ids.push(id);
         }
-        let number_of_items = self.flattened_menu.len();
-        assert!(
-            !self.flattened_menu.is_empty(),
-            "flattened_menu should always have a root item"
-        );
-        let offset = self.item_id_offset;
-        if id == 0 {
-            // ID of the root item is always 0
-            return Some(0);
-        } else if id <= offset {
-            // when ==: illegal id, bug in index2id or dbus peer
-            //       <: expired id
-            return None;
+
+        if let Some(old_entry) = old_entry {
+            if old_entry.children != new_child_ids {
+                changed_parents.push(old_id.expect("old entry has an id"));
+            }
         }
-        let index: usize = (id - offset)
-            .try_into()
-            .expect("id should have been checked");
-        if index < number_of_items {
-            Some(index)
-        } else {
-            None
+
+        for (position, &new_child) in new_children.iter().enumerate() {
+            stack.push((matches[position], new_child));
         }
     }
 
-    fn index2id(&self, index: usize) -> i32 {
-        // ID of the root item is always 0
-        if index == 0 {
-            0
+    let mut menu = FxHashMap::with_capacity_and_hasher(new_flat.len(), Default::default());
+    for (index, (item, children)) in new_flat.into_iter().enumerate() {
+        menu.insert(
+            ids[index],
+            MenuItemEntry {
+                item,
+                children: children.into_iter().map(|child| ids[child]).collect(),
+            },
+        );
+    }
+
+    changed_parents.sort_unstable();
+    updated_props.sort_unstable_by_key(|(id, _)| *id);
+    removed_props.sort_unstable_by_key(|(id, _)| *id);
+
+    MenuDiff {
+        menu,
+        changed_parents,
+        updated_props,
+        removed_props,
+    }
+}
+
+/// Align the children of one parent. Returns, for every new child, the id of
+/// the old child it reuses.
+fn match_children<T>(
+    old: &FxHashMap<i32, MenuItemEntry<T>>,
+    old_children: &[i32],
+    new_flat: &[(menu::RawMenuItem<T>, Vec<usize>)],
+    new_children: &[usize],
+) -> Vec<Option<i32>> {
+    let old_len = old_children.len();
+    let new_len = new_children.len();
+    let mut matches = vec![None; new_len];
+
+    if old_len == 0 || new_len == 0 {
+        return matches;
+    }
+
+    // Bound the LCS table; very large sibling lists use positional pairing.
+    if old_len.saturating_mul(new_len) > 1_000_000 {
+        pair_gap(
+            old,
+            old_children,
+            new_flat,
+            new_children,
+            &mut matches,
+            0,
+            old_len,
+            0,
+            new_len,
+        );
+        return matches;
+    }
+
+    let old_entries: Vec<Option<&MenuItemEntry<T>>> =
+        old_children.iter().map(|id| old.get(id)).collect();
+    let old_keys: Vec<Option<u64>> = old_entries
+        .iter()
+        .map(|entry| entry.map(|entry| entry.item.props_hash()))
+        .collect();
+    let new_keys: Vec<u64> = new_children
+        .iter()
+        .map(|&index| new_flat[index].0.props_hash())
+        .collect();
+
+    let equal = |old_index: usize, new_index: usize| -> bool {
+        old_keys[old_index] == Some(new_keys[new_index])
+            && old_entries[old_index]
+                .is_some_and(|entry| entry.item.same_props(&new_flat[new_children[new_index]].0))
+    };
+
+    // dp[i][j] = LCS length of old[i..] and new[j..].
+    let mut dp = vec![vec![0u32; new_len + 1]; old_len + 1];
+    for i in (0..old_len).rev() {
+        for j in (0..new_len).rev() {
+            dp[i][j] = if equal(i, j) {
+                dp[i + 1][j + 1] + 1
+            } else {
+                dp[i + 1][j].max(dp[i][j + 1])
+            };
+        }
+    }
+
+    let mut anchors = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < old_len && j < new_len {
+        if equal(i, j) {
+            anchors.push((i, j));
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            i += 1;
         } else {
-            <i32 as TryFrom<_>>::try_from(index)
-                .expect("index overflow")
-                .checked_add(self.item_id_offset)
-                .expect("id overflow")
+            j += 1;
+        }
+    }
+
+    let mut previous_old = 0;
+    let mut previous_new = 0;
+    for (anchor_old, anchor_new) in anchors {
+        pair_gap(
+            old,
+            old_children,
+            new_flat,
+            new_children,
+            &mut matches,
+            previous_old,
+            anchor_old,
+            previous_new,
+            anchor_new,
+        );
+        matches[anchor_new] = Some(old_children[anchor_old]);
+        previous_old = anchor_old + 1;
+        previous_new = anchor_new + 1;
+    }
+    pair_gap(
+        old,
+        old_children,
+        new_flat,
+        new_children,
+        &mut matches,
+        previous_old,
+        old_len,
+        previous_new,
+        new_len,
+    );
+
+    matches
+}
+
+/// Pair the items between two LCS anchors positionally when they are still the
+/// same kind of entry. Anything else is treated as removed/inserted.
+#[allow(clippy::too_many_arguments)]
+fn pair_gap<T>(
+    old: &FxHashMap<i32, MenuItemEntry<T>>,
+    old_children: &[i32],
+    new_flat: &[(menu::RawMenuItem<T>, Vec<usize>)],
+    new_children: &[usize],
+    matches: &mut [Option<i32>],
+    old_start: usize,
+    old_end: usize,
+    new_start: usize,
+    new_end: usize,
+) {
+    let count = (old_end - old_start).min(new_end - new_start);
+    for offset in 0..count {
+        let old_position = old_start + offset;
+        let new_position = new_start + offset;
+        let Some(old_entry) = old.get(&old_children[old_position]) else {
+            continue;
+        };
+        if old_entry
+            .item
+            .compatible_with(&new_flat[new_children[new_position]].0)
+        {
+            matches[new_position] = Some(old_children[old_position]);
         }
     }
 }
@@ -472,43 +676,49 @@ impl<T: Tray> State<T> {
         &self,
         parent_id: i32,
         recursion_depth: Option<usize>,
-        property_filter: Vec<String>,
+        property_filter: &menu::PropertyFilter,
     ) -> Option<Layout> {
-        let root = self.id2index(parent_id)?;
+        if !self.menu.contains_key(&parent_id) {
+            return None;
+        }
 
-        let mut stack = vec![(root, 0, false)];
+        let mut stack = vec![(parent_id, 0, false)];
         let mut pending_children: Vec<Variant<'static>> = Vec::new();
 
-        while let Some((index, depth, all_childs_processed)) = stack.pop() {
-            let (item, child_idxs) = &self.flattened_menu[index];
+        while let Some((id, depth, all_childs_processed)) = stack.pop() {
+            let entry = self
+                .menu
+                .get(&id)
+                .expect("queued item should exist in the menu");
 
             let reach_limit = recursion_depth.is_some_and(|limit| depth >= limit);
 
             if all_childs_processed {
-                let child_count = if reach_limit { 0 } else { child_idxs.len() };
+                let child_count = if reach_limit { 0 } else { entry.children.len() };
                 let children = pending_children.split_off(pending_children.len() - child_count);
 
                 let layout = Layout {
-                    id: self.index2id(index),
-                    properties: item.to_dbus_map(&property_filter, !child_idxs.is_empty()),
+                    id,
+                    properties: entry.item.to_dbus_map(property_filter),
                     children,
                 };
 
-                if index == root {
+                if id == parent_id {
                     // DONE
                     return Some(layout);
                 }
 
                 pending_children.push(layout.into());
             } else {
-                stack.push((index, depth, true));
+                stack.push((id, depth, true));
 
                 if !reach_limit {
                     stack.extend(
-                        child_idxs
+                        entry
+                            .children
                             .iter()
                             .rev() // because pop
-                            .map(|&child_idx| (child_idx, depth + 1, false)),
+                            .map(|&child_id| (child_id, depth + 1, false)),
                     );
                 }
             }
@@ -519,29 +729,25 @@ impl<T: Tray> State<T> {
 
     pub fn get_all_item(
         &self,
-        property_filter: &[String],
-    ) -> Vec<(i32, HashMap<Cow<'static, str>, OwnedVariant>)> {
-        self.flattened_menu
+        property_filter: &menu::PropertyFilter,
+    ) -> Vec<(i32, FxHashMap<menu::MenuProperty, OwnedVariant>)> {
+        let mut items: Vec<_> = self
+            .menu
             .iter()
-            .enumerate()
-            .map(|(i, (item, children))| {
-                (
-                    i as i32,
-                    item.to_dbus_map(property_filter, !children.is_empty()),
-                )
-            })
-            .collect()
+            .map(|(&id, entry)| (id, entry.item.to_dbus_map(property_filter)))
+            .collect();
+        items.sort_unstable_by_key(|(id, _)| *id);
+        items
     }
 
     pub fn get_menu_item(
         &self,
         id: i32,
-        property_filter: &[String],
-    ) -> Option<HashMap<Cow<'static, str>, OwnedVariant>> {
-        self.id2index(id).map(|index| {
-            let (item, children) = &self.flattened_menu[index];
-            item.to_dbus_map(property_filter, !children.is_empty())
-        })
+        property_filter: &menu::PropertyFilter,
+    ) -> Option<FxHashMap<menu::MenuProperty, OwnedVariant>> {
+        self.menu
+            .get(&id)
+            .map(|entry| entry.item.to_dbus_map(property_filter))
     }
 
     /// Return `false` if item not found
@@ -554,7 +760,7 @@ impl<T: Tray> State<T> {
         _data: OwnedVariant,
         _timestamp: u32,
     ) -> zbus::fdo::Result<bool> {
-        let Some(index) = self.id2index(id) else {
+        let Some(entry) = self.menu.get(&id) else {
             return Ok(false);
         };
         match event_id {
@@ -564,7 +770,7 @@ impl<T: Tray> State<T> {
                 ));
             }
             "clicked" => {
-                (self.flattened_menu[index].0.on_clicked)(&mut self.tray, index);
+                (entry.item.on_clicked)(&mut self.tray);
                 if do_update {
                     self.update(&conn).await?;
                 }
@@ -595,12 +801,7 @@ impl<T: Tray> State<T> {
             Ok(true)
         } else {
             // TODO: support submenu about_to_show
-            // FIXME: What should we do if the layout changed?
-            // The challenge with layout changes is that we refresh all `id`s after detecting a
-            // layout change (for some host impl that can't handle layout update), but during
-            // `about_to_show`, the user menu is open.
-            // We need a new algorithm that compatible with all host implementations
-            Ok(self.id2index(id).is_some())
+            Ok(self.menu.contains_key(&id))
         }
     }
 
@@ -719,7 +920,8 @@ mod tests {
     use super::{Service, State};
     #[cfg(feature = "zruntime")]
     use crate::compat::zruntime_test;
-    use crate::{menu::StandardItem, Tray};
+    use crate::menu::{MenuProperty, PropertyFilter, StandardItem};
+    use crate::Tray;
     #[cfg(feature = "zruntime")]
     use macro_rules_attribute::apply;
     use zbus::OwnedVariant;
@@ -806,11 +1008,12 @@ mod tests {
     }
 
     macro_rules! properties {
-        () => {{ std::collections::HashMap::new() }};
+        () => {{ rustc_hash::FxHashMap::default() }};
 
         ( $( $key:expr => $value:expr ),* $(,)? ) => {{
-            let mut map = std::collections::HashMap::with_capacity(
-                const { repetition_utils!(@count $($key),*) }
+            let mut map = rustc_hash::FxHashMap::with_capacity_and_hasher(
+                const { repetition_utils!(@count $($key),*) },
+                Default::default()
             );
             $(
                 let value = zbus::Variant::from($value).try_into_owned().unwrap();
@@ -826,7 +1029,7 @@ mod tests {
     ) -> Option<crate::dbus_interface::Layout> {
         if layout
             .properties
-            .get("label")
+            .get(&MenuProperty::Label)
             .and_then(|value| value.clone().try_into().ok())
             == Some(label.to_string())
         {
@@ -847,66 +1050,252 @@ mod tests {
     }
 
     #[test]
-    fn test_index2id_mapping() {
+    fn menu_ids_start_at_zero_and_are_contiguous() {
         let service = Service::new(TestTray).state;
-        let mut service_guard = blocking_lock_service(&service);
+        let service = blocking_lock_service(&service);
+        let len = service.menu.len() as i32;
 
-        assert_eq!(service_guard.index2id(0), 0);
-        assert_eq!(service_guard.index2id(1), 1);
-        assert_eq!(service_guard.index2id(5), 5);
+        assert!(service.menu.contains_key(&0), "the root item uses id 0");
+        for id in 0..len {
+            assert!(service.menu.contains_key(&id), "missing id {id}");
+        }
+        assert_eq!(service.next_item_id, len);
 
-        let initial_len = service_guard.flattened_menu.len();
-        service_guard.item_id_offset = initial_len as i32;
-
-        assert_eq!(service_guard.index2id(0), 0);
-        assert_eq!(service_guard.index2id(1), 1 + service_guard.item_id_offset);
-        assert_eq!(service_guard.index2id(3), 3 + service_guard.item_id_offset);
+        assert!(service
+            .get_menu_item(-1, &PropertyFilter::default())
+            .is_none());
+        assert!(service
+            .get_menu_item(len, &PropertyFilter::default())
+            .is_none());
     }
 
     #[test]
-    fn test_id2index_mapping() {
+    fn get_all_item_returns_sorted_real_ids() {
         let service = Service::new(TestTray).state;
-        let mut service_guard = blocking_lock_service(&service);
+        let service = blocking_lock_service(&service);
 
-        assert_eq!(service_guard.id2index(0), Some(0));
-        assert_eq!(service_guard.id2index(1), Some(1));
-        assert_eq!(service_guard.id2index(4), Some(4));
-
-        let initial_len = service_guard.flattened_menu.len();
-        service_guard.item_id_offset = initial_len as i32;
-
-        assert_eq!(service_guard.id2index(0), Some(0));
+        let all = service.get_all_item(&PropertyFilter::default());
+        let len = service.menu.len();
+        assert_eq!(all.len(), len);
         assert_eq!(
-            service_guard.id2index(1 + service_guard.item_id_offset),
-            Some(1)
+            all.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            (0..len as i32).collect::<Vec<_>>()
         );
-        assert_eq!(
-            service_guard.id2index(4 + service_guard.item_id_offset),
-            Some(4)
-        );
+        for (id, properties) in all {
+            assert_eq!(
+                properties,
+                service
+                    .get_menu_item(id, &PropertyFilter::default())
+                    .unwrap()
+            );
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct InsertTray {
+        insert: bool,
+    }
+
+    impl Tray for InsertTray {
+        fn id(&self) -> String {
+            "insert-tray".into()
+        }
+
+        fn menu(&self) -> Vec<crate::MenuItem<Self>> {
+            let mut submenu = vec![crate::menu::SubMenu {
+                label: "nested-submenu".into(),
+                submenu: vec![StandardItem {
+                    label: "deep-item".into(),
+                    ..Default::default()
+                }
+                .into()],
+                ..Default::default()
+            }
+            .into()];
+            if self.insert {
+                submenu.push(
+                    StandardItem {
+                        label: "inserted-item".into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
+            submenu.push(
+                StandardItem {
+                    label: "nested-item".into(),
+                    ..Default::default()
+                }
+                .into(),
+            );
+
+            vec![
+                crate::menu::SubMenu {
+                    label: "root-submenu".into(),
+                    submenu,
+                    ..Default::default()
+                }
+                .into(),
+                StandardItem {
+                    label: "item".into(),
+                    ..Default::default()
+                }
+                .into(),
+            ]
+        }
     }
 
     #[test]
-    fn test_id2index_edge_cases_and_expired_ids() {
+    fn diff_submenu_insert_only_marks_the_submenu_as_changed() {
+        let service = Service::new(InsertTray::default()).state;
+        let service = blocking_lock_service(&service);
+        let old_root_children = service.menu.get(&0).unwrap().children.clone();
+        let submenu_id = old_root_children[0];
+        let old_submenu_children = service.menu.get(&submenu_id).unwrap().children.clone();
+
+        let new_flat = crate::menu::menu_flatten(InsertTray { insert: true }.menu());
+        let mut next_item_id = service.next_item_id;
+        let diff = super::diff_menu(&service.menu, new_flat, &mut next_item_id);
+
+        assert_eq!(
+            diff.changed_parents,
+            vec![submenu_id],
+            "only the modified submenu should be announced"
+        );
+        assert_eq!(diff.menu.get(&0).unwrap().children, old_root_children);
+
+        let new_submenu_children = diff.menu.get(&submenu_id).unwrap().children.clone();
+        assert_eq!(new_submenu_children.len(), old_submenu_children.len() + 1);
+        assert_eq!(&new_submenu_children[..1], &old_submenu_children[..1]);
+        assert_eq!(&new_submenu_children[2..], &old_submenu_children[1..]);
+
+        let inserted_id = new_submenu_children[1];
+        assert!(!old_submenu_children.contains(&inserted_id));
+        assert_eq!(inserted_id, service.next_item_id, "new items get fresh ids");
+        assert_eq!(next_item_id, service.next_item_id + 1);
+
+        for id in &old_root_children {
+            assert!(
+                diff.menu.contains_key(id),
+                "unrelated ids should stay alive"
+            );
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct EmptySubmenuTray {
+        filled: bool,
+    }
+
+    impl Tray for EmptySubmenuTray {
+        fn id(&self) -> String {
+            "empty-submenu-tray".into()
+        }
+
+        fn menu(&self) -> Vec<crate::MenuItem<Self>> {
+            vec![
+                crate::menu::SubMenu {
+                    label: "empty".into(),
+                    submenu: if self.filled {
+                        vec![StandardItem {
+                            label: "first-child".into(),
+                            ..Default::default()
+                        }
+                        .into()]
+                    } else {
+                        Vec::new()
+                    },
+                    ..Default::default()
+                }
+                .into(),
+                StandardItem {
+                    label: "other".into(),
+                    ..Default::default()
+                }
+                .into(),
+            ]
+        }
+    }
+
+    #[test]
+    fn diff_empty_submenu_keeps_its_id_when_filled_or_emptied() {
+        let service = Service::new(EmptySubmenuTray::default()).state;
+        let service = blocking_lock_service(&service);
+        let root_children = service.menu.get(&0).unwrap().children.clone();
+        let submenu_id = root_children[0];
+        assert!(service.menu.get(&submenu_id).unwrap().children.is_empty());
+
+        let mut next_item_id = service.next_item_id;
+        let filled = super::diff_menu(
+            &service.menu,
+            crate::menu::menu_flatten(EmptySubmenuTray { filled: true }.menu()),
+            &mut next_item_id,
+        );
+        assert_eq!(filled.changed_parents, vec![submenu_id]);
+        assert_eq!(filled.menu.get(&0).unwrap().children, root_children);
+        assert!(filled.menu.contains_key(&submenu_id));
+        assert_eq!(
+            filled.menu.get(&submenu_id).unwrap().children,
+            vec![service.next_item_id]
+        );
+        assert_eq!(next_item_id, service.next_item_id + 1);
+        assert!(filled.updated_props.is_empty());
+
+        drop(service);
+
+        let service = Service::new(EmptySubmenuTray { filled: true }).state;
+        let service = blocking_lock_service(&service);
+        let submenu_id = service.menu.get(&0).unwrap().children[0];
+        let child_id = service.menu.get(&submenu_id).unwrap().children[0];
+        let mut next_item_id = service.next_item_id;
+        let emptied = super::diff_menu(
+            &service.menu,
+            crate::menu::menu_flatten(EmptySubmenuTray::default().menu()),
+            &mut next_item_id,
+        );
+        assert_eq!(emptied.changed_parents, vec![submenu_id]);
+        assert!(emptied.menu.contains_key(&submenu_id));
+        assert!(emptied.menu.get(&submenu_id).unwrap().children.is_empty());
+        assert!(!emptied.menu.contains_key(&child_id));
+        assert_eq!(next_item_id, service.next_item_id);
+        assert!(emptied.updated_props.is_empty());
+    }
+
+    #[test]
+    fn diff_property_change_does_not_touch_the_layout() {
         let service = Service::new(TestTray).state;
-        let mut service_guard = blocking_lock_service(&service);
-        let len = service_guard.flattened_menu.len();
+        let service = blocking_lock_service(&service);
 
-        // invalid ids
-        assert_eq!(service_guard.id2index(-1), None);
-        assert_eq!(service_guard.id2index(-999), None);
-        assert_eq!(service_guard.id2index(len as i32), None);
-        assert_eq!(service_guard.id2index(len as i32 + 99), None);
+        let mut items: Vec<crate::MenuItem<TestTray>> = TestTray.menu();
+        if let crate::MenuItem::Standard(item) = &mut items[1] {
+            item.label = "renamed".into();
+        } else {
+            panic!("expected a standard item");
+        }
 
-        service_guard.item_id_offset = len as i32;
-        // expired ids
-        assert_eq!(service_guard.id2index(1), None);
-        assert_eq!(service_guard.id2index(4), None);
-        assert_eq!(service_guard.id2index(len as i32), None);
+        let new_flat = crate::menu::menu_flatten(items);
+        let mut next_item_id = service.next_item_id;
+        let diff = super::diff_menu(&service.menu, new_flat, &mut next_item_id);
 
-        let max_valid_id = (len as i32 - 1) + service_guard.item_id_offset;
-        assert_eq!(service_guard.id2index(max_valid_id), Some(len - 1));
-        assert_eq!(service_guard.id2index(max_valid_id + 1), None);
+        assert!(diff.changed_parents.is_empty());
+        assert_eq!(diff.updated_props.len(), 1);
+        assert_eq!(diff.removed_props.len(), 0);
+        assert_eq!(next_item_id, service.next_item_id);
+    }
+
+    #[test]
+    fn diff_unchanged_menu_is_noop() {
+        let service = Service::new(TestTray).state;
+        let service = blocking_lock_service(&service);
+
+        let new_flat = crate::menu::menu_flatten(TestTray.menu());
+        let mut next_item_id = service.next_item_id;
+        let diff = super::diff_menu(&service.menu, new_flat, &mut next_item_id);
+
+        assert!(diff.changed_parents.is_empty());
+        assert!(diff.updated_props.is_empty());
+        assert!(diff.removed_props.is_empty());
+        assert_eq!(next_item_id, service.next_item_id);
     }
 
     #[test]
@@ -915,13 +1304,13 @@ mod tests {
         let service = blocking_lock_service(&service);
 
         let layout = service
-            .build_layout(0, Some(0), Vec::new())
+            .build_layout(0, Some(0), &PropertyFilter::default())
             .expect("root layout should exist");
 
         assert_eq!(layout.id, 0);
         assert_eq!(
             layout.properties,
-            properties! { "children-display" => "submenu" }
+            properties! { MenuProperty::ChildrenDisplay => "submenu" }
         );
         assert!(
             layout.children.is_empty(),
@@ -1206,72 +1595,76 @@ mod tests {
         let service = blocking_lock_service(&service);
 
         let layout = service
-            .build_layout(0, None, vec!["label".into(), "children-display".into()])
+            .build_layout(
+                0,
+                None,
+                &PropertyFilter::from_names(["label", "children-display"]),
+            )
             .expect("root layout should exist");
 
         assert_eq!(
             layout,
             crate::dbus_interface::Layout {
                 id: 0,
-                properties: properties! { "children-display" => "submenu" },
+                properties: properties! { MenuProperty::ChildrenDisplay => "submenu" },
                 children: vec![
                     crate::dbus_interface::Layout {
                         id: 1,
                         properties: properties! {
-                            "label" => "0",
-                            "children-display" => "submenu",
+                            MenuProperty::Label => "0",
+                            MenuProperty::ChildrenDisplay => "submenu",
                         },
                         children: vec![
                             crate::dbus_interface::Layout {
                                 id: 2,
-                                properties: properties! { "label" => "0.0" },
+                                properties: properties! { MenuProperty::Label => "0.0" },
                                 children: vec![],
                             }
                             .into(),
                             crate::dbus_interface::Layout {
                                 id: 3,
                                 properties: properties! {
-                                    "label" => "0.1",
-                                    "children-display" => "submenu",
+                                    MenuProperty::Label => "0.1",
+                                    MenuProperty::ChildrenDisplay => "submenu",
                                 },
                                 children: vec![
                                     crate::dbus_interface::Layout {
                                         id: 4,
-                                        properties: properties! { "label" => "0.1.0" },
+                                        properties: properties! { MenuProperty::Label => "0.1.0" },
                                         children: vec![],
                                     }
                                     .into(),
                                     crate::dbus_interface::Layout {
                                         id: 5,
                                         properties: properties! {
-                                            "label" => "0.1.1",
-                                            "children-display" => "submenu",
+                                            MenuProperty::Label => "0.1.1",
+                                            MenuProperty::ChildrenDisplay => "submenu",
                                         },
                                         children: vec![
                                             crate::dbus_interface::Layout {
                                                 id: 6,
-                                                properties: properties! { "label" => "0.1.1.0" },
+                                                properties: properties! { MenuProperty::Label => "0.1.1.0" },
                                                 children: vec![],
                                             }
                                             .into(),
                                             crate::dbus_interface::Layout {
                                                 id: 7,
                                                 properties: properties! {
-                                                    "label" => "0.1.1.1",
-                                                    "children-display" => "submenu",
+                                                    MenuProperty::Label => "0.1.1.1",
+                                                    MenuProperty::ChildrenDisplay => "submenu",
                                                 },
                                                 children: vec![
                                                     crate::dbus_interface::Layout {
                                                         id: 8,
                                                         properties: properties! {
-                                                            "label" => "0.1.1.1.0",
-                                                            "children-display" => "submenu",
+                                                            MenuProperty::Label => "0.1.1.1.0",
+                                                            MenuProperty::ChildrenDisplay => "submenu",
                                                         },
                                                         children: vec![
                                                             crate::dbus_interface::Layout {
                                                                 id: 9,
                                                                 properties: properties! {
-                                                                    "label" => "0.1.1.1.0.0"
+                                                                    MenuProperty::Label => "0.1.1.1.0.0"
                                                                 },
                                                                 children: vec![],
                                                             }
@@ -1279,14 +1672,14 @@ mod tests {
                                                             crate::dbus_interface::Layout {
                                                                 id: 10,
                                                                 properties: properties! {
-                                                                    "label" => "0.1.1.1.0.1",
-                                                                    "children-display" => "submenu",
+                                                                    MenuProperty::Label => "0.1.1.1.0.1",
+                                                                    MenuProperty::ChildrenDisplay => "submenu",
                                                                 },
                                                                 children: vec![
                                                                     crate::dbus_interface::Layout {
                                                                         id: 11,
                                                                         properties: properties! {
-                                                                            "label" =>
+                                                                            MenuProperty::Label =>
                                                                                 "0.1.1.1.0.1.0"
                                                                         },
                                                                         children: vec![],
@@ -1301,7 +1694,7 @@ mod tests {
                                                     crate::dbus_interface::Layout {
                                                         id: 12,
                                                         properties: properties! {
-                                                            "label" => "0.1.1.1.1"
+                                                            MenuProperty::Label => "0.1.1.1.1"
                                                         },
                                                         children: vec![],
                                                     }
@@ -1311,7 +1704,7 @@ mod tests {
                                             .into(),
                                             crate::dbus_interface::Layout {
                                                 id: 13,
-                                                properties: properties! { "label" => "0.1.1.2" },
+                                                properties: properties! { MenuProperty::Label => "0.1.1.2" },
                                                 children: vec![],
                                             }
                                             .into(),
@@ -1320,7 +1713,7 @@ mod tests {
                                     .into(),
                                     crate::dbus_interface::Layout {
                                         id: 14,
-                                        properties: properties! { "label" => "0.1.2" },
+                                        properties: properties! { MenuProperty::Label => "0.1.2" },
                                         children: vec![],
                                     }
                                     .into(),
@@ -1329,19 +1722,19 @@ mod tests {
                             .into(),
                             crate::dbus_interface::Layout {
                                 id: 15,
-                                properties: properties! { "label" => "0.2" },
+                                properties: properties! { MenuProperty::Label => "0.2" },
                                 children: vec![],
                             }
                             .into(),
                             crate::dbus_interface::Layout {
                                 id: 16,
                                 properties: properties! {
-                                    "label" => "0.3",
-                                    "children-display" => "submenu",
+                                    MenuProperty::Label => "0.3",
+                                    MenuProperty::ChildrenDisplay => "submenu",
                                 },
                                 children: vec![crate::dbus_interface::Layout {
                                     id: 17,
-                                    properties: properties! { "label" => "0.3.0" },
+                                    properties: properties! { MenuProperty::Label => "0.3.0" },
                                     children: vec![],
                                 }
                                 .into(),],
@@ -1352,51 +1745,51 @@ mod tests {
                     .into(),
                     crate::dbus_interface::Layout {
                         id: 18,
-                        properties: properties! { "label" => "1" },
+                        properties: properties! { MenuProperty::Label => "1" },
                         children: vec![],
                     }
                     .into(),
                     crate::dbus_interface::Layout {
                         id: 19,
                         properties: properties! {
-                            "label" => "2",
-                            "children-display" => "submenu",
+                            MenuProperty::Label => "2",
+                            MenuProperty::ChildrenDisplay => "submenu",
                         },
                         children: vec![
                             crate::dbus_interface::Layout {
                                 id: 20,
-                                properties: properties! { "label" => "2.0" },
+                                properties: properties! { MenuProperty::Label => "2.0" },
                                 children: vec![],
                             }
                             .into(),
                             crate::dbus_interface::Layout {
                                 id: 21,
                                 properties: properties! {
-                                    "label" => "2.1",
-                                    "children-display" => "submenu",
+                                    MenuProperty::Label => "2.1",
+                                    MenuProperty::ChildrenDisplay => "submenu",
                                 },
                                 children: vec![
                                     crate::dbus_interface::Layout {
                                         id: 22,
-                                        properties: properties! { "label" => "2.1.0" },
+                                        properties: properties! { MenuProperty::Label => "2.1.0" },
                                         children: vec![],
                                     }
                                     .into(),
                                     crate::dbus_interface::Layout {
                                         id: 23,
-                                        properties: properties! { "label" => "2.1.1" },
+                                        properties: properties! { MenuProperty::Label => "2.1.1" },
                                         children: vec![],
                                     }
                                     .into(),
                                     crate::dbus_interface::Layout {
                                         id: 24,
                                         properties: properties! {
-                                            "label" => "2.1.2",
-                                            "children-display" => "submenu",
+                                            MenuProperty::Label => "2.1.2",
+                                            MenuProperty::ChildrenDisplay => "submenu",
                                         },
                                         children: vec![crate::dbus_interface::Layout {
                                             id: 25,
-                                            properties: properties! { "label" => "2.1.2.0" },
+                                            properties: properties! { MenuProperty::Label => "2.1.2.0" },
                                             children: vec![],
                                         }
                                         .into(),],
@@ -1407,7 +1800,7 @@ mod tests {
                             .into(),
                             crate::dbus_interface::Layout {
                                 id: 26,
-                                properties: properties! { "label" => "2.2" },
+                                properties: properties! { MenuProperty::Label => "2.2" },
                                 children: vec![],
                             }
                             .into(),
@@ -1417,44 +1810,47 @@ mod tests {
                     crate::dbus_interface::Layout {
                         id: 27,
                         properties: properties! {
-                            "label" => "3",
-                            "children-display" => "submenu",
+                            MenuProperty::Label => "3",
+                            MenuProperty::ChildrenDisplay => "submenu",
                         },
                         children: vec![
                             crate::dbus_interface::Layout {
                                 id: 28,
                                 properties: properties! {
-                                    "label" => "3.0",
-                                    "children-display" => "submenu",
+                                    MenuProperty::Label => "3.0",
+                                    MenuProperty::ChildrenDisplay => "submenu",
                                 },
                                 children: vec![crate::dbus_interface::Layout {
                                     id: 29,
                                     properties: properties! {
-                                        "label" => "3.0.0",
-                                        "children-display" => "submenu",
+                                        MenuProperty::Label => "3.0.0",
+                                        MenuProperty::ChildrenDisplay => "submenu",
                                     },
                                     children: vec![
                                         crate::dbus_interface::Layout {
                                             id: 30,
-                                            properties: properties! { "label" => "3.0.0.0" },
+                                            properties: properties! { MenuProperty::Label => "3.0.0.0" },
                                             children: vec![],
                                         }
                                         .into(),
                                         crate::dbus_interface::Layout {
                                             id: 31,
-                                            properties: properties! { "label" => "3.0.0.1" },
+                                            properties: properties! { MenuProperty::Label => "3.0.0.1" },
                                             children: vec![],
                                         }
                                         .into(),
                                         crate::dbus_interface::Layout {
                                             id: 32,
-                                            properties: properties! { "label" => "3.0.0.2" },
+                                            properties: properties! {
+                                                MenuProperty::Label => "3.0.0.2",
+                                                MenuProperty::ChildrenDisplay => "submenu",
+                                            },
                                             children: vec![],
                                         }
                                         .into(),
                                         crate::dbus_interface::Layout {
                                             id: 33,
-                                            properties: properties! { "label" => "3.0.0.3" },
+                                            properties: properties! { MenuProperty::Label => "3.0.0.3" },
                                             children: vec![],
                                         }
                                         .into(),
@@ -1465,44 +1861,50 @@ mod tests {
                             .into(),
                             crate::dbus_interface::Layout {
                                 id: 34,
-                                properties: properties! { "label" => "3.1" },
+                                properties: properties! { MenuProperty::Label => "3.1" },
                                 children: vec![],
                             }
                             .into(),
                             crate::dbus_interface::Layout {
                                 id: 35,
-                                properties: properties! { "label" => "3.2" },
+                                properties: properties! {
+                                    MenuProperty::Label => "3.2",
+                                    MenuProperty::ChildrenDisplay => "submenu",
+                                },
                                 children: vec![],
                             }
                             .into(),
                             crate::dbus_interface::Layout {
                                 id: 36,
-                                properties: properties! { "label" => "3.3" },
+                                properties: properties! { MenuProperty::Label => "3.3" },
                                 children: vec![],
                             }
                             .into(),
                             crate::dbus_interface::Layout {
                                 id: 37,
                                 properties: properties! {
-                                    "label" => "3.4",
-                                    "children-display" => "submenu",
+                                    MenuProperty::Label => "3.4",
+                                    MenuProperty::ChildrenDisplay => "submenu",
                                 },
                                 children: vec![
                                     crate::dbus_interface::Layout {
                                         id: 38,
-                                        properties: properties! { "label" => "3.4.0" },
+                                        properties: properties! { MenuProperty::Label => "3.4.0" },
                                         children: vec![],
                                     }
                                     .into(),
                                     crate::dbus_interface::Layout {
                                         id: 39,
-                                        properties: properties! { "label" => "3.4.1" },
+                                        properties: properties! { MenuProperty::Label => "3.4.1" },
                                         children: vec![],
                                     }
                                     .into(),
                                     crate::dbus_interface::Layout {
                                         id: 40,
-                                        properties: properties! { "label" => "3.4.2" },
+                                        properties: properties! {
+                                            MenuProperty::Label => "3.4.2",
+                                            MenuProperty::ChildrenDisplay => "submenu",
+                                        },
                                         children: vec![],
                                     }
                                     .into(),
@@ -1514,38 +1916,44 @@ mod tests {
                     .into(),
                     crate::dbus_interface::Layout {
                         id: 41,
-                        properties: properties! { "label" => "4" },
+                        properties: properties! {
+                            MenuProperty::Label => "4",
+                            MenuProperty::ChildrenDisplay => "submenu",
+                        },
                         children: vec![],
                     }
                     .into(),
                     crate::dbus_interface::Layout {
                         id: 42,
-                        properties: properties! { "label" => "5" },
+                        properties: properties! { MenuProperty::Label => "5" },
                         children: vec![],
                     }
                     .into(),
                     crate::dbus_interface::Layout {
                         id: 43,
                         properties: properties! {
-                            "label" => "6",
-                            "children-display" => "submenu",
+                            MenuProperty::Label => "6",
+                            MenuProperty::ChildrenDisplay => "submenu",
                         },
                         children: vec![
                             crate::dbus_interface::Layout {
                                 id: 44,
-                                properties: properties! { "label" => "6.0" },
+                                properties: properties! { MenuProperty::Label => "6.0" },
                                 children: vec![],
                             }
                             .into(),
                             crate::dbus_interface::Layout {
                                 id: 45,
-                                properties: properties! { "label" => "6.1" },
+                                properties: properties! {
+                                    MenuProperty::Label => "6.1",
+                                    MenuProperty::ChildrenDisplay => "submenu",
+                                },
                                 children: vec![],
                             }
                             .into(),
                             crate::dbus_interface::Layout {
                                 id: 46,
-                                properties: properties! { "label" => "6.2" },
+                                properties: properties! { MenuProperty::Label => "6.2" },
                                 children: vec![],
                             }
                             .into(),
@@ -1594,7 +2002,7 @@ mod tests {
         let service = blocking_lock_service(&service);
 
         let mut layout = service
-            .build_layout(0, None, vec!["label".into()])
+            .build_layout(0, None, &PropertyFilter::from_names(["label"]))
             .expect("root layout should exist");
 
         // the deepest item lable is DEPTH, so we use ..=
@@ -1606,7 +2014,10 @@ mod tests {
                 .try_into()
                 .expect("children should be Layout");
             let label = depth.to_string();
-            assert_eq!(layout.properties, properties! { "label" => label });
+            assert_eq!(
+                layout.properties,
+                properties! { MenuProperty::Label => label }
+            );
         }
     }
 
@@ -1616,7 +2027,7 @@ mod tests {
         let service = blocking_lock_service(&service);
 
         let layout = service
-            .build_layout(0, Some(1), Vec::new())
+            .build_layout(0, Some(1), &PropertyFilter::default())
             .expect("root layout should exist");
         let root_children = layout_children(&layout);
 
@@ -1624,13 +2035,13 @@ mod tests {
         assert_eq!(
             root_children[0].properties,
             properties! {
-                "label" => "root-submenu",
-                "children-display" => "submenu",
+                MenuProperty::Label => "root-submenu",
+                MenuProperty::ChildrenDisplay => "submenu",
             }
         );
         assert_eq!(
             root_children[1].properties,
-            properties! { "label" => "item" }
+            properties! { MenuProperty::Label => "item" }
         );
         assert!(
             root_children[0].children.is_empty(),
@@ -1644,7 +2055,11 @@ mod tests {
         let service = blocking_lock_service(&service);
 
         let layout = service
-            .build_layout(0, None, vec!["label".into(), "children-display".into()])
+            .build_layout(
+                0,
+                None,
+                &PropertyFilter::from_names(["label", "children-display"]),
+            )
             .expect("root layout should exist");
         let root_children = layout_children(&layout);
 
@@ -1652,13 +2067,13 @@ mod tests {
         assert_eq!(
             root_children[0].properties,
             properties! {
-                "label" => "root-submenu",
-                "children-display" => "submenu",
+                MenuProperty::Label => "root-submenu",
+                MenuProperty::ChildrenDisplay => "submenu",
             }
         );
         assert_eq!(
             root_children[1].properties,
-            properties! { "label" => "item" }
+            properties! { MenuProperty::Label => "item" }
         );
 
         let submenu_children = layout_children(&root_children[0]);
@@ -1666,20 +2081,20 @@ mod tests {
         assert_eq!(
             submenu_children[0].properties,
             properties! {
-                "label" => "nested-submenu",
-                "children-display" => "submenu",
+                MenuProperty::Label => "nested-submenu",
+                MenuProperty::ChildrenDisplay => "submenu",
             }
         );
         assert_eq!(
             submenu_children[1].properties,
-            properties! { "label" => "nested-item" }
+            properties! { MenuProperty::Label => "nested-item" }
         );
 
         let deep_children = layout_children(&submenu_children[0]);
         assert_eq!(deep_children.len(), 1);
         assert_eq!(
             deep_children[0].properties,
-            properties! { "label" => "deep-item" }
+            properties! { MenuProperty::Label => "deep-item" }
         );
     }
 
@@ -1689,7 +2104,11 @@ mod tests {
         let service = blocking_lock_service(&service);
 
         let root_layout = service
-            .build_layout(0, None, vec!["label".into(), "children-display".into()])
+            .build_layout(
+                0,
+                None,
+                &PropertyFilter::from_names(["label", "children-display"]),
+            )
             .expect("root layout should exist");
         let root_submenu =
             find_layout_by_label(&root_layout, "root-submenu").expect("root submenu should exist");
@@ -1698,7 +2117,7 @@ mod tests {
             .build_layout(
                 root_submenu.id,
                 None,
-                vec!["label".into(), "children-display".into()],
+                &PropertyFilter::from_names(["label", "children-display"]),
             )
             .expect("submenu layout should exist");
         let subtree_children = layout_children(&layout);
@@ -1707,21 +2126,21 @@ mod tests {
         assert_eq!(
             layout.properties,
             properties! {
-                "label" => "root-submenu",
-                "children-display" => "submenu",
+                MenuProperty::Label => "root-submenu",
+                MenuProperty::ChildrenDisplay => "submenu",
             }
         );
         assert_eq!(subtree_children.len(), 2);
         assert_eq!(
             subtree_children[0].properties,
             properties! {
-                "label" => "nested-submenu",
-                "children-display" => "submenu",
+                MenuProperty::Label => "nested-submenu",
+                MenuProperty::ChildrenDisplay => "submenu",
             }
         );
         assert_eq!(
             subtree_children[1].properties,
-            properties! { "label" => "nested-item" }
+            properties! { MenuProperty::Label => "nested-item" }
         );
     }
 
@@ -1730,7 +2149,9 @@ mod tests {
         let service = Service::new(TestTray).state;
         let service = blocking_lock_service(&service);
 
-        assert!(service.build_layout(999, None, Vec::new()).is_none());
+        assert!(service
+            .build_layout(999, None, &PropertyFilter::default())
+            .is_none());
     }
 
     #[test]
@@ -1739,24 +2160,24 @@ mod tests {
         let service = blocking_lock_service(&service);
 
         let layout = service
-            .build_layout(0, None, vec!["children-display".into()])
+            .build_layout(0, None, &PropertyFilter::from_names(["children-display"]))
             .expect("root layout should exist");
         let root_children = layout_children(&layout);
 
         assert_eq!(
             layout.properties,
-            properties! { "children-display" => "submenu" }
+            properties! { MenuProperty::ChildrenDisplay => "submenu" }
         );
         assert_eq!(
             root_children[0].properties,
-            properties! { "children-display" => "submenu" }
+            properties! { MenuProperty::ChildrenDisplay => "submenu" }
         );
         assert_eq!(root_children[1].properties, properties! {});
 
         let submenu_children = layout_children(&root_children[0]);
         assert_eq!(
             submenu_children[0].properties,
-            properties! { "children-display" => "submenu" }
+            properties! { MenuProperty::ChildrenDisplay => "submenu" }
         );
         assert_eq!(submenu_children[1].properties, properties! {});
         assert_eq!(
@@ -1771,18 +2192,18 @@ mod tests {
         let service = blocking_lock_service(&service);
 
         let layout = service
-            .build_layout(0, None, vec!["label".into()])
+            .build_layout(0, None, &PropertyFilter::from_names(["label"]))
             .expect("root layout should exist");
         let root_children = layout_children(&layout);
 
         assert_eq!(layout.properties, properties! {});
         assert_eq!(
             root_children[0].properties,
-            properties! { "label" => "root-submenu" }
+            properties! { MenuProperty::Label => "root-submenu" }
         );
         assert_eq!(
             root_children[1].properties,
-            properties! { "label" => "item" }
+            properties! { MenuProperty::Label => "item" }
         );
     }
 
@@ -1791,7 +2212,9 @@ mod tests {
         let service = Service::new(TestTray).state;
         let service = blocking_lock_service(&service);
 
-        assert!(service.get_menu_item(999, &[]).is_none());
+        assert!(service
+            .get_menu_item(999, &PropertyFilter::default())
+            .is_none());
     }
 
     #[test]
@@ -1800,20 +2223,24 @@ mod tests {
         let service = blocking_lock_service(&service);
 
         let root_layout = service
-            .build_layout(0, None, vec!["label".into(), "children-display".into()])
+            .build_layout(
+                0,
+                None,
+                &PropertyFilter::from_names(["label", "children-display"]),
+            )
             .expect("root layout should exist");
         let root_submenu =
             find_layout_by_label(&root_layout, "root-submenu").expect("root-submenu should exist");
 
         let properties = service
-            .get_menu_item(root_submenu.id, &[])
+            .get_menu_item(root_submenu.id, &PropertyFilter::default())
             .expect("root-submenu should exist");
 
         assert_eq!(
             properties,
             properties! {
-                "label" => "root-submenu",
-                "children-display" => "submenu",
+                MenuProperty::Label => "root-submenu",
+                MenuProperty::ChildrenDisplay => "submenu",
             }
         );
     }
@@ -1824,16 +2251,23 @@ mod tests {
         let service = blocking_lock_service(&service);
 
         let root_layout = service
-            .build_layout(0, None, vec!["label".into(), "children-display".into()])
+            .build_layout(
+                0,
+                None,
+                &PropertyFilter::from_names(["label", "children-display"]),
+            )
             .expect("root layout should exist");
         let root_submenu =
             find_layout_by_label(&root_layout, "root-submenu").expect("root-submenu should exist");
 
         let properties = service
-            .get_menu_item(root_submenu.id, &["label".to_string()])
+            .get_menu_item(root_submenu.id, &PropertyFilter::from_names(["label"]))
             .expect("root-submenu should exist");
 
-        assert_eq!(properties, properties! { "label" => "root-submenu" });
+        assert_eq!(
+            properties,
+            properties! { MenuProperty::Label => "root-submenu" }
+        );
     }
 
     #[test]
@@ -1842,16 +2276,26 @@ mod tests {
         let service = blocking_lock_service(&service);
 
         let root_layout = service
-            .build_layout(0, None, vec!["label".into(), "children-display".into()])
+            .build_layout(
+                0,
+                None,
+                &PropertyFilter::from_names(["label", "children-display"]),
+            )
             .expect("root layout should exist");
         let root_submenu =
             find_layout_by_label(&root_layout, "root-submenu").expect("root-submenu should exist");
 
         let properties = service
-            .get_menu_item(root_submenu.id, &["children-display".to_string()])
+            .get_menu_item(
+                root_submenu.id,
+                &PropertyFilter::from_names(["children-display"]),
+            )
             .expect("root-submenu should exist");
 
-        assert_eq!(properties, properties! { "children-display" => "submenu" });
+        assert_eq!(
+            properties,
+            properties! { MenuProperty::ChildrenDisplay => "submenu" }
+        );
     }
 
     #[test]
@@ -1860,15 +2304,19 @@ mod tests {
         let service = blocking_lock_service(&service);
 
         let root_layout = service
-            .build_layout(0, None, vec!["label".into(), "children-display".into()])
+            .build_layout(
+                0,
+                None,
+                &PropertyFilter::from_names(["label", "children-display"]),
+            )
             .expect("root layout should exist");
         let item = find_layout_by_label(&root_layout, "item").expect("item should exist");
 
         let properties = service
-            .get_menu_item(item.id, &[])
+            .get_menu_item(item.id, &PropertyFilter::default())
             .expect("item should exist");
 
-        assert_eq!(properties, properties! { "label" => "item" });
+        assert_eq!(properties, properties! { MenuProperty::Label => "item" });
     }
 
     #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]

@@ -600,6 +600,48 @@ pub async fn dbusmenu_protocol() {
     })
     .await;
 
+    let submenu_service_name = service_name.clone();
+    let layout_updated = with_blocking(move || {
+        spawn_signal_waiter(
+            &submenu_service_name,
+            MENU_PATH,
+            MENU_INTERFACE,
+            "LayoutUpdated",
+        )
+    })
+    .await;
+    handle
+        .update(|tray| {
+            tray.extra_submenu_child = true;
+        })
+        .await
+        .expect("tray should still be alive for submenu layout updates");
+    with_blocking(move || {
+        let (revision, parent): (u32, i32) = message_body(layout_updated.wait(DEFAULT_TIMEOUT));
+        assert!(revision > 0);
+
+        let connection = session_connection();
+        let proxy = menu_proxy(&connection, &service_name);
+        let (_, root_layout): (u32, LayoutTuple) = proxy
+            .call("GetLayout", &(0_i32, -1_i32, Vec::<String>::new()))
+            .unwrap();
+        let root_layout = decode_layout(root_layout);
+        let submenu_id = find_layout_by_label(&root_layout, "More")
+            .expect("submenu should exist")
+            .id;
+        assert_eq!(
+            parent, submenu_id,
+            "only the changed submenu should be announced"
+        );
+
+        let (_, submenu_layout): (u32, LayoutTuple) = proxy
+            .call("GetLayout", &(submenu_id, -1_i32, Vec::<String>::new()))
+            .unwrap();
+        let submenu_layout = decode_layout(submenu_layout);
+        assert!(find_layout_by_label(&submenu_layout, "Nested extra").is_some());
+    })
+    .await;
+
     handle.shutdown().await;
     close_watcher(watcher).await;
 }

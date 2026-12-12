@@ -926,11 +926,13 @@ impl<T> RawMenuItem<T> {
     }
 
     /// Hash of every serialized field, used to speed up menu diffing.
+    ///
+    /// This is only an equality pre-filter; callers still verify hash matches
+    /// with [`Self::same_props`], so a fast, non-cryptographic hasher is fine.
     pub(crate) fn props_hash(&self) -> u64 {
-        use std::collections::hash_map::DefaultHasher;
         use std::hash::{Hash, Hasher};
 
-        let mut hasher = DefaultHasher::new();
+        let mut hasher = rustc_hash::FxHasher::default();
         self.r#type.hash(&mut hasher);
         self.label.hash(&mut hasher);
         self.accessible_desc.hash(&mut hasher);

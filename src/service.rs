@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use futures_util::{future::Either, StreamExt};
 use pastey::paste;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use zbus::fdo::DBusProxy;
 use zbus::object_server::SignalEmitter;
 use zbus::Connection;
@@ -546,67 +546,126 @@ fn match_children<T>(
         return matches;
     }
 
-    // Bound the LCS table; very large sibling lists use positional pairing.
-    if old_len.saturating_mul(new_len) > 1_000_000 {
+    // Fast path: an unchanged prefix/suffix only needs a linear scan. This
+    // covers the common "nothing changed" case without building an LCS table,
+    // and keeps single-item edits near either end cheap in large menus.
+    let mut prefix = 0;
+    while prefix < old_len.min(new_len) {
+        let Some(old_entry) = old.get(&old_children[prefix]) else {
+            break;
+        };
+        if !old_entry.item.same_props(&new_flat[new_children[prefix]].0) {
+            break;
+        }
+        matches[prefix] = Some(old_children[prefix]);
+        prefix += 1;
+    }
+
+    let mut suffix = 0;
+    while suffix < (old_len - prefix).min(new_len - prefix) {
+        let old_position = old_len - 1 - suffix;
+        let new_position = new_len - 1 - suffix;
+        let Some(old_entry) = old.get(&old_children[old_position]) else {
+            break;
+        };
+        if !old_entry
+            .item
+            .same_props(&new_flat[new_children[new_position]].0)
+        {
+            break;
+        }
+        matches[new_position] = Some(old_children[old_position]);
+        suffix += 1;
+    }
+
+    let old_start = prefix;
+    let old_end = old_len - suffix;
+    let new_start = prefix;
+    let new_end = new_len - suffix;
+    let old_mid_len = old_end - old_start;
+    let new_mid_len = new_end - new_start;
+
+    if old_mid_len == 0 || new_mid_len == 0 {
+        return matches;
+    }
+
+    let old_entries: Vec<Option<&MenuItemEntry<T>>> = (old_start..old_end)
+        .map(|position| old.get(&old_children[position]))
+        .collect();
+    let old_keys: Vec<Option<u64>> = old_entries
+        .iter()
+        .map(|entry| entry.map(|entry| entry.item.props_hash()))
+        .collect();
+    let new_keys: Vec<u64> = (new_start..new_end)
+        .map(|position| new_flat[new_children[position]].0.props_hash())
+        .collect();
+
+    // If no middle item can match exactly, the LCS has no anchors and its
+    // result is the same as positional pairing. Skip the quadratic table.
+    let has_exact_match = if old_mid_len <= new_mid_len {
+        let new_keys: FxHashSet<u64> = new_keys.iter().copied().collect();
+        old_keys.iter().flatten().any(|key| new_keys.contains(key))
+    } else {
+        let old_keys: FxHashSet<u64> = old_keys.iter().flatten().copied().collect();
+        new_keys.iter().any(|key| old_keys.contains(key))
+    };
+
+    // Bound the LCS table on the changed section only; very large sections use
+    // positional pairing.
+    if !has_exact_match || old_mid_len.saturating_mul(new_mid_len) > 1_000_000 {
         pair_gap(
             old,
             old_children,
             new_flat,
             new_children,
             &mut matches,
-            0,
-            old_len,
-            0,
-            new_len,
+            old_start,
+            old_end,
+            new_start,
+            new_end,
         );
         return matches;
     }
 
-    let old_entries: Vec<Option<&MenuItemEntry<T>>> =
-        old_children.iter().map(|id| old.get(id)).collect();
-    let old_keys: Vec<Option<u64>> = old_entries
-        .iter()
-        .map(|entry| entry.map(|entry| entry.item.props_hash()))
-        .collect();
-    let new_keys: Vec<u64> = new_children
-        .iter()
-        .map(|&index| new_flat[index].0.props_hash())
-        .collect();
-
     let equal = |old_index: usize, new_index: usize| -> bool {
         old_keys[old_index] == Some(new_keys[new_index])
-            && old_entries[old_index]
-                .is_some_and(|entry| entry.item.same_props(&new_flat[new_children[new_index]].0))
+            && old_entries[old_index].is_some_and(|entry| {
+                entry
+                    .item
+                    .same_props(&new_flat[new_children[new_start + new_index]].0)
+            })
     };
 
-    // dp[i][j] = LCS length of old[i..] and new[j..].
-    let mut dp = vec![vec![0u32; new_len + 1]; old_len + 1];
-    for i in (0..old_len).rev() {
-        for j in (0..new_len).rev() {
-            dp[i][j] = if equal(i, j) {
-                dp[i + 1][j + 1] + 1
+    // dp[i][j] = LCS length of the changed sections old[i..] and new[j..].
+    let stride = new_mid_len + 1;
+    let mut dp = vec![0u32; (old_mid_len + 1) * stride];
+    for i in (0..old_mid_len).rev() {
+        for j in (0..new_mid_len).rev() {
+            let index = i * stride + j;
+            dp[index] = if equal(i, j) {
+                dp[(i + 1) * stride + j + 1] + 1
             } else {
-                dp[i + 1][j].max(dp[i][j + 1])
+                dp[(i + 1) * stride + j].max(dp[index + 1])
             };
         }
     }
 
     let mut anchors = Vec::new();
     let (mut i, mut j) = (0, 0);
-    while i < old_len && j < new_len {
+    while i < old_mid_len && j < new_mid_len {
         if equal(i, j) {
-            anchors.push((i, j));
+            anchors.push((old_start + i, new_start + j));
             i += 1;
             j += 1;
-        } else if dp[i + 1][j] >= dp[i][j + 1] {
+        } else if dp[(i + 1) * stride + j] >= dp[i * stride + j + 1] {
             i += 1;
         } else {
             j += 1;
         }
     }
 
-    let mut previous_old = 0;
-    let mut previous_new = 0;
+    let mut previous_old = old_start;
+    let mut previous_new = new_start;
     for (anchor_old, anchor_new) in anchors {
         pair_gap(
             old,
@@ -630,9 +689,9 @@ fn match_children<T>(
         new_children,
         &mut matches,
         previous_old,
-        old_len,
+        old_end,
         previous_new,
-        new_len,
+        new_end,
     );
 
     matches
@@ -1304,6 +1363,78 @@ mod tests {
         assert!(diff.changed_parents.is_empty());
         assert_eq!(diff.updated_props.len(), 1);
         assert_eq!(diff.removed_props.len(), 0);
+        assert_eq!(next_item_id, service.next_item_id);
+    }
+
+    #[test]
+    fn diff_property_change_at_start_keeps_ids() {
+        let service = Service::new(TestTray).state;
+        let service = blocking_lock_service(&service);
+        let old_children = service.menu.get(&0).unwrap().children.clone();
+
+        let mut items: Vec<crate::MenuItem<TestTray>> = TestTray.menu();
+        if let crate::MenuItem::SubMenu(item) = &mut items[0] {
+            item.label = "renamed".into();
+        } else {
+            panic!("expected a submenu");
+        }
+
+        let new_flat = crate::menu::menu_flatten(items);
+        let mut next_item_id = service.next_item_id;
+        let diff = super::diff_menu(&service.menu, new_flat, &mut next_item_id);
+
+        assert!(diff.changed_parents.is_empty());
+        assert_eq!(diff.updated_props.len(), 1);
+        assert!(diff.removed_props.is_empty());
+        assert_eq!(diff.menu.get(&0).unwrap().children, old_children);
+        assert_eq!(next_item_id, service.next_item_id);
+    }
+
+    #[test]
+    fn diff_all_labels_changed_keeps_ids_positionally() {
+        #[derive(Clone)]
+        struct FlatTray {
+            labels: Vec<&'static str>,
+        }
+
+        impl Tray for FlatTray {
+            fn id(&self) -> String {
+                "flat-tray".into()
+            }
+
+            fn menu(&self) -> Vec<crate::MenuItem<Self>> {
+                self.labels
+                    .iter()
+                    .map(|label| {
+                        StandardItem {
+                            label: (*label).into(),
+                            ..Default::default()
+                        }
+                        .into()
+                    })
+                    .collect()
+            }
+        }
+
+        let service = Service::new(FlatTray {
+            labels: vec!["a", "b", "c", "d"],
+        })
+        .state;
+        let service = blocking_lock_service(&service);
+        let old_children = service.menu.get(&0).unwrap().children.clone();
+
+        let new_flat = crate::menu::menu_flatten(
+            FlatTray {
+                labels: vec!["a2", "b2", "c2", "d2"],
+            }
+            .menu(),
+        );
+        let mut next_item_id = service.next_item_id;
+        let diff = super::diff_menu(&service.menu, new_flat, &mut next_item_id);
+
+        assert!(diff.changed_parents.is_empty());
+        assert_eq!(diff.updated_props.len(), old_children.len());
+        assert_eq!(diff.menu.get(&0).unwrap().children, old_children);
         assert_eq!(next_item_id, service.next_item_id);
     }
 

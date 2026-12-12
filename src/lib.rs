@@ -58,9 +58,16 @@ task_local! {
 /// it returns `None`.
 ///
 /// Note: the delivery of the token and the triggering of the tray event are not
-/// ordered. The token may arrive at the same time as or slightly after the
-/// current event (e.g. under KDE), or never, so callers should retry
-/// (e.g. wait 1ms and call this again).
+/// ordered. Some hosts do not wait for the event's reply before sending the
+/// token, so it often arrives a few milliseconds after the event started
+/// (GNOME's AppIndicator extension). ksni therefore holds an event that may
+/// open a window for up to 20 ms before running its callback, so the callback
+/// sees such a token and does not need to retry. An event that gets no token
+/// in that time still runs, and this function keeps returning `None` through
+/// it.
+///
+/// A token that arrives only after the host received the event's reply is too
+/// late for that event and is queued for the next one.
 ///
 /// [XDG activation token]: https://wayland.app/protocols/xdg-activation-v1
 pub fn current_xdg_activation_token() -> Option<String> {

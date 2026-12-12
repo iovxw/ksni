@@ -218,6 +218,11 @@ impl<T: Tray> Service<T> {
 
     /// If `may_open_window`, will consume a XDG Activation Token.
     /// This function should only be called once in one event
+    ///
+    /// An event that has no token waits up to 20 ms for a late one while
+    /// holding the state lock, so other calls that need the state (properties,
+    /// other menu events) can wait that long behind it. The lock is what keeps
+    /// events serialized, which the token bookkeeping relies on.
     pub async fn lock_state<F, R>(&self, may_open_window: bool, f: F) -> R
     where
         F: AsyncFnOnce(&mut State<T>) -> R,

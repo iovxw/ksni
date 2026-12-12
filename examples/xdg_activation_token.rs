@@ -17,19 +17,13 @@ struct ActivationTray {
 
 impl ActivationTray {
     fn show_window(&self, source: &str) {
+        // ksni holds the event for a few milliseconds so a token the host sends
+        // right after it is already here.
         let token = if self.force_no_token {
             eprintln!("{source}: activation token forced to None");
             None
         } else {
-            if let r @ Some(_) = ksni::current_xdg_activation_token() {
-                r
-            } else {
-                eprintln!("{source}: activation token = None, retrying");
-                // KDE may deliver the activation token slightly after the tray event
-                // Waiting 1ms and retrying gets it in most cases.
-                std::thread::sleep(std::time::Duration::from_millis(1));
-                ksni::current_xdg_activation_token()
-            }
+            ksni::current_xdg_activation_token()
         };
         eprintln!("{source}: activation token = {token:?}");
 

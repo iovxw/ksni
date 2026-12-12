@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwapOption;
 use crossbeam_queue::SegQueue;
+use event_listener::Event;
+use futures_util::future::{select, Either};
 use serde::Serialize;
 use zbus::names::InterfaceName;
 use zbus::{object_server::SignalEmitter, Connection};
@@ -26,16 +28,27 @@ pub const MENU_INTERFACE: InterfaceName =
 ///  <------------|----------------|----------------|-------------->
 ///               ↑                ↑                ↑
 ///            -100ms              0              +20ms
-///         TOKEN_MAX_AGE    EVENT ARRIVED   TOKEN_GRACE_PERIOD
+///         TOKEN_MAX_AGE    EVENT ARRIVED      EVENT RUNS
 /// ```
 ///
 /// How long a token may stay queued before it is considered stale. When a token
 /// is dequeued and it was obtained longer ago than this, it is discarded and the
 /// next queued token is tried.
+///
+/// An event that may open a window and arrived without a token waits until
+/// `+20ms` for one before it runs, so a host that sends the token a little
+/// after the event can still have it attached to that event.
 const TOKEN_MAX_AGE: Duration = Duration::from_millis(100);
 
-/// How long after an event starts a token arriving late may still be attached
-/// to that running event. A token arriving later is queued for the next event.
+/// How long an event that may open a window waits for a token sent after the
+/// event itself.
+///
+/// Some hosts, GNOME's AppIndicator extension among them, do not wait for the
+/// event's reply before sending `ProvideXdgActivationToken`, so the token often
+/// arrives a few milliseconds after the event started. The event waits this
+/// long for it, which lets its callback see the token. An event that gets no
+/// token still runs when the wait ends, and a token arriving later is queued
+/// for the next event.
 const TOKEN_GRACE_PERIOD: Duration = Duration::from_millis(20);
 
 task_local! {
@@ -62,6 +75,8 @@ impl From<TokenState> for Option<String> {
 pub struct Context {
     current_event_token: Arc<ArcSwapOption<TokenState>>,
     pending_tokens: Arc<SegQueue<(Instant, String)>>,
+    /// Notified when a token is attached to the event that is waiting for one.
+    token_attached: Arc<Event>,
 }
 
 impl Context {
@@ -70,6 +85,7 @@ impl Context {
         Context {
             current_event_token: Arc::new(ArcSwapOption::empty()),
             pending_tokens: token_queue,
+            token_attached: Arc::new(Event::new()),
         }
     }
 
@@ -103,7 +119,69 @@ impl Context {
             }
         }
         let _defer = TokenGuard(self);
+        self.wait_for_token().await;
         DBUS_CONTEXT.scope(self.clone(), f(state)).await
+    }
+
+    /// Waits until the running event gets a token or its grace period passes.
+    ///
+    /// The event is stored as [`TokenState::Waiting`] before this is called, so
+    /// [`StatusNotifierItem::provide_xdg_activation_token`] attaches a token
+    /// that arrives now to it. The token is stored before the notification is
+    /// sent, and a listener is registered before the state is read again, so a
+    /// token can not be missed either way.
+    ///
+    /// This runs while the caller holds the state lock, so other calls that
+    /// need the state wait behind the grace period too.
+    async fn wait_for_token(&self) {
+        let start = match self.current_event_token.load().as_deref() {
+            Some(TokenState::Waiting(start)) => *start,
+            // the event already has a token, or has none to wait for
+            _ => return,
+        };
+        // A token sent after the event's `retrieve_token` but before the event
+        // was stored above saw no running event, so it was queued for the next
+        // event. This event is that next event: take it now. Everything queued
+        // at this point was pushed after `retrieve_token` drained the queue, so
+        // it arrived once this event was running; `retrieve_token` applies the
+        // max age and keeps FIFO order.
+        if let TokenState::Ready(token) = self.retrieve_token().await {
+            let current = self.current_event_token.load();
+            let token = Arc::new(TokenState::Ready(token));
+            let previous = self
+                .current_event_token
+                .compare_and_swap(&current, Some(token.clone()));
+            if previous.as_deref() == current.as_deref() {
+                return;
+            }
+            // A token sent during this wait was attached first; keep this one
+            // for the next event instead of overwriting it.
+            if let Ok(TokenState::Ready(token)) = Arc::try_unwrap(token) {
+                self.pending_tokens.push((Instant::now(), token));
+            }
+        }
+        let deadline = start + TOKEN_GRACE_PERIOD;
+        loop {
+            let attached = self.token_attached.listen();
+            if matches!(
+                self.current_event_token.load().as_deref(),
+                Some(TokenState::Ready(_))
+            ) {
+                return;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return;
+            }
+            let timer = crate::compat::sleep(remaining);
+            futures_util::pin_mut!(attached, timer);
+            match select(attached, timer).await {
+                // the token arrived; read it again in case another event runs
+                Either::Left(_) => continue,
+                // the grace period passed, run the event without a token
+                Either::Right(_) => return,
+            }
+        }
     }
 
     pub fn current_event_token(&self) -> Option<String> {
@@ -300,11 +378,15 @@ define_members!($, common_members, {
                 // A token that is too late is for the next event. Otherwise try to
                 // attach it to the current event; if another thread stored a token
                 // first, this one is queued for the next event instead.
-                !within_grace
-                    || &*self.0.context.current_event_token.compare_and_swap(
+                let attached = within_grace
+                    && &*self.0.context.current_event_token.compare_and_swap(
                         &current_event_token,
                         Some(Arc::new(TokenState::Ready(token.clone()))),
-                    ) != &*current_event_token
+                    ) == &*current_event_token;
+                if attached {
+                    self.0.context.token_attached.notify(1);
+                }
+                !attached
             }
         };
         if token_is_for_next_event {
@@ -898,14 +980,14 @@ impl<T: Tray> DbusMenu<T> {
 /// - A token received while no event is running is queued and belongs to the
 ///   next event that consumes a token, as long as it was obtained less than
 ///   [`TOKEN_MAX_AGE`] before being dequeued.
-/// - If an event that needs a token did not receive one before it started, a
-///   token arriving afterwards still belongs to it only when it arrives within
-///   [`TOKEN_GRACE_PERIOD`] of the event start, otherwise the event gets no
-///   token and the token is queued for the next one.
+/// - If an event that needs a token did not receive one before it started, it
+///   waits for one until [`TOKEN_GRACE_PERIOD`] has passed since the event
+///   start. A token arriving in that time belongs to it; a later token is
+///   queued for the next event and the event runs without one.
 ///
-/// The grace period is exercised by directly manipulating the event timestamp,
-/// because a real D-Bus round trip can not reliably land on either side of a
-/// 20ms boundary.
+/// Tests either manipulate the event timestamp directly or race a real send
+/// against the wait, because a D-Bus round trip can not reliably land on a
+/// chosen side of a 20ms boundary.
 #[cfg(all(test, any(feature = "tokio", feature = "zruntime")))]
 mod tests {
     use std::sync::Arc;
@@ -914,7 +996,7 @@ mod tests {
     #[cfg(feature = "zruntime")]
     use macro_rules_attribute::apply;
 
-    use super::{Context, StatusNotifierItem, TokenState, TOKEN_MAX_AGE};
+    use super::{Context, StatusNotifierItem, TokenState, TOKEN_GRACE_PERIOD, TOKEN_MAX_AGE};
     #[cfg(feature = "zruntime")]
     use crate::compat::zruntime_test;
     use crate::service::Service;
@@ -1139,34 +1221,6 @@ mod tests {
         assert_eq!(seen.as_deref(), Some("keep"));
     }
 
-    /// A token arriving while the event is running belongs to it when it is
-    /// delivered within the grace period.
-    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
-    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
-    async fn late_token_within_grace_belongs_to_running_event() {
-        let service = service();
-        let sni = StatusNotifierItem::new(service.clone());
-        let ctx = service.context.clone();
-        let mut state = service.state.lock().await;
-
-        let observed = ctx
-            .enter(
-                TokenState::Waiting(Instant::now() - Duration::from_millis(5)),
-                &mut state,
-                async move |_state| {
-                    sni.provide_xdg_activation_token("late".into())
-                        .await
-                        .unwrap();
-                    crate::current_xdg_activation_token()
-                },
-            )
-            .await;
-
-        assert_eq!(observed.as_deref(), Some("late"));
-        // consumed by the running event, so nothing is queued for the next one
-        assert!(matches!(ctx.retrieve_token().await, TokenState::Waiting(_)));
-    }
-
     /// A token arriving after the grace period belongs to the next event, and
     /// the running event is left without a token.
     #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
@@ -1192,6 +1246,96 @@ mod tests {
 
         assert_eq!(observed, None);
         assert_eq!(ctx.retrieve_token().await, TokenState::Ready("late".into()));
+    }
+
+    /// An event that starts without a token waits for one the host sends while
+    /// it runs, so its callback sees the token. Before the wait existed the
+    /// callback ran immediately and saw `None`, and the token went to the next
+    /// event.
+    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
+    async fn event_waits_for_token_sent_while_it_runs() {
+        let service = service();
+        let sni = StatusNotifierItem::new(service.clone());
+        let ctx = service.context.clone();
+        let mut state = service.state.lock().await;
+
+        let (observed, ()) = futures_util::join!(
+            ctx.enter(
+                TokenState::Waiting(Instant::now()),
+                &mut state,
+                async |_state| crate::current_xdg_activation_token(),
+            ),
+            async {
+                crate::compat::sleep(Duration::from_millis(5)).await;
+                sni.provide_xdg_activation_token("late".into())
+                    .await
+                    .unwrap();
+            },
+        );
+
+        assert_eq!(observed.as_deref(), Some("late"));
+        // consumed by the running event, so nothing is queued for the next one
+        assert!(matches!(ctx.retrieve_token().await, TokenState::Waiting(_)));
+    }
+
+    /// A token sent after `retrieve_token` but before the event stores its
+    /// waiting marker must be taken by that event, not left for the next one.
+    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
+    async fn token_sent_before_event_is_stored_belongs_to_it() {
+        let service = service();
+        let sni = StatusNotifierItem::new(service.clone());
+        let ctx = service.context.clone();
+        let mut state = service.state.lock().await;
+
+        // the event consumed everything that was queued before it started
+        let token = ctx.retrieve_token().await;
+        assert!(matches!(token, TokenState::Waiting(_)));
+
+        // the host sends the token before `enter` stores the waiting marker
+        sni.provide_xdg_activation_token("early".into())
+            .await
+            .unwrap();
+        assert_eq!(ctx.current_event_token(), None);
+
+        let observed = ctx
+            .enter(token, &mut state, async |_state| {
+                crate::current_xdg_activation_token()
+            })
+            .await;
+
+        assert_eq!(observed.as_deref(), Some("early"));
+        // consumed by this event, so nothing is queued for the next one
+        assert!(matches!(ctx.retrieve_token().await, TokenState::Waiting(_)));
+    }
+
+    /// An event with no token runs once the grace period ends, and a token
+    /// sent after that is queued for the next event.
+    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
+    async fn event_runs_without_token_after_grace() {
+        let service = service();
+        let sni = StatusNotifierItem::new(service.clone());
+        let ctx = service.context.clone();
+        let mut state = service.state.lock().await;
+
+        let start = Instant::now();
+        let callback_start = ctx
+            .enter(TokenState::Waiting(start), &mut state, async |_state| {
+                Instant::now()
+            })
+            .await;
+        assert!(callback_start.saturating_duration_since(start) >= TOKEN_GRACE_PERIOD);
+        assert_eq!(ctx.current_event_token(), None);
+
+        sni.provide_xdg_activation_token("after".into())
+            .await
+            .unwrap();
+        assert_eq!(
+            ctx.retrieve_token().await,
+            TokenState::Ready("after".into())
+        );
     }
 
     /// A token must not overwrite the token of an event that already has one;

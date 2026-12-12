@@ -8,6 +8,13 @@
 ## Added
 - `accessible_desc` on `StandardItem`, `CheckmarkItem` and `SubMenu`, so screen readers can describe an item beyond its label
 
+## Fixed
+- A token that arrives shortly after `Activate`, `SecondaryActivate` or a menu click
+  is attached to that event: an event that may open a window waits up to 20 ms for
+  the token before running its callback, so hosts that do not wait for the event's
+  reply (e.g. GNOME's AppIndicator extension) still hand it to
+  `current_xdg_activation_token`
+
 # 0.3.8 (2026-11-25)
 
 ## Added

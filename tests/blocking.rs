@@ -10,10 +10,11 @@ use common::{
     dbusmenu_assertions, decode_layout, find_layout_by_label, has_owner, menu_proxy, message_body,
     mutate_sni_properties, properties, registration_and_watcher_assertions, session_connection,
     snapshot_events, sni_property_and_method_assertions, sni_proxy, spawn_filtered_signal_waiter,
-    spawn_signal_waiter, wait_until, watcher_proxy, xdg_activation_token_assertions,
-    xdg_activation_token_group_assertions, LayoutTuple, MockWatcher, RegisterItemError, TestTray,
-    WatcherState, DEFAULT_TIMEOUT, MENU_INTERFACE, MENU_PATH, PROPERTIES_INTERFACE, SNI_INTERFACE,
-    SNI_PATH, WATCHER_NAME, WATCHER_PATH,
+    spawn_signal_waiter, wait_until, watcher_proxy, xdg_activation_token_after_event_assertions,
+    xdg_activation_token_assertions, xdg_activation_token_group_assertions,
+    xdg_activation_token_immediate_assertions, xdg_activation_token_late_assertions, LayoutTuple,
+    MockWatcher, RegisterItemError, TestTray, WatcherState, DEFAULT_TIMEOUT, MENU_INTERFACE,
+    MENU_PATH, PROPERTIES_INTERFACE, SNI_INTERFACE, SNI_PATH, WATCHER_NAME, WATCHER_PATH,
 };
 
 struct WatcherHandle {
@@ -340,6 +341,62 @@ fn xdg_activation_token() {
     let connection = session_connection();
 
     xdg_activation_token_assertions(&connection, &service_name, &events);
+
+    handle.shutdown().wait();
+    watcher.close();
+}
+
+/// A host that does not wait for the `Activate` reply sends the token while the
+/// event is in flight. See `xdg_activation_token_late_assertions` in
+/// `tests/common`.
+#[test]
+fn xdg_activation_token_late() {
+    use ksni::blocking::TrayMethods as _;
+
+    let watcher = WatcherHandle::start(true).unwrap();
+    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray");
+    let handle = tray.spawn().expect("tray should start");
+    let service_name = watcher.wait_for_item_registration(DEFAULT_TIMEOUT);
+    let connection = session_connection();
+
+    xdg_activation_token_late_assertions(&connection, &service_name, &events);
+
+    handle.shutdown().wait();
+    watcher.close();
+}
+
+/// The token is sent as soon as `Activate` is on the wire, so it can reach the
+/// tray before the event stores its waiting marker. See
+/// `xdg_activation_token_immediate_assertions` in `tests/common`.
+#[test]
+fn xdg_activation_token_immediate() {
+    use ksni::blocking::TrayMethods as _;
+
+    let watcher = WatcherHandle::start(true).unwrap();
+    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray");
+    let handle = tray.spawn().expect("tray should start");
+    let service_name = watcher.wait_for_item_registration(DEFAULT_TIMEOUT);
+    let connection = session_connection();
+
+    xdg_activation_token_immediate_assertions(&connection, &service_name, &events);
+
+    handle.shutdown().wait();
+    watcher.close();
+}
+
+/// A token that arrives after the event's reply goes to the next event. See
+/// `xdg_activation_token_after_event_assertions` in `tests/common`.
+#[test]
+fn xdg_activation_token_after_event() {
+    use ksni::blocking::TrayMethods as _;
+
+    let watcher = WatcherHandle::start(true).unwrap();
+    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray");
+    let handle = tray.spawn().expect("tray should start");
+    let service_name = watcher.wait_for_item_registration(DEFAULT_TIMEOUT);
+    let connection = session_connection();
+
+    xdg_activation_token_after_event_assertions(&connection, &service_name, &events);
 
     handle.shutdown().wait();
     watcher.close();

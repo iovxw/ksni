@@ -985,6 +985,132 @@ pub fn xdg_activation_token_assertions(
     assert_eq!(tokens[tokens.len() - 1].as_deref(), Some("fifo-b"));
 }
 
+/// Sends `Activate` on a second thread and the token on the shared connection
+/// `delay` later, the way a host that does not wait for the reply does.
+fn activate_with_token_after(
+    connection: &Connection,
+    service_name: &str,
+    delay: Duration,
+    token: &'static str,
+    x: i32,
+    y: i32,
+) {
+    let (started_tx, started_rx) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let activate = scope.spawn(|| {
+            let sni = sni_proxy(connection, service_name);
+            started_tx
+                .send(())
+                .expect("the test should still be waiting for Activate");
+            sni.call::<_, _, ()>("Activate", &(x, y))
+        });
+
+        // Activate has been sent on the shared connection; let the event start,
+        // then send the token the way a host that ignores the reply does.
+        started_rx
+            .recv()
+            .expect("Activate should be sent before the token");
+        std::thread::sleep(delay);
+        sni_proxy(connection, service_name)
+            .call::<_, _, ()>("ProvideXdgActivationToken", &(token,))
+            .unwrap();
+
+        activate
+            .join()
+            .expect("the Activate call should not panic")
+            .unwrap();
+    });
+}
+
+/// A host that does not wait for the reply before sending the token, like
+/// GNOME's AppIndicator extension, has the token delivered while `Activate` is
+/// still in flight. The event waits for it, so the callback sees it and the
+/// token is not left over for the next event.
+pub fn xdg_activation_token_late_assertions(
+    connection: &Connection,
+    service_name: &str,
+    events: &CallbackProbe,
+) {
+    activate_with_token_after(
+        connection,
+        service_name,
+        Duration::from_millis(5),
+        "late-activate",
+        61,
+        62,
+    );
+    assert_eq!(
+        snapshot_events(events).activation_tokens.last(),
+        Some(&Some("late-activate".to_owned()))
+    );
+
+    // The running event consumed the token in time, so the next event gets none.
+    sni_proxy(connection, service_name)
+        .call::<_, _, ()>("Activate", &(63_i32, 64_i32))
+        .unwrap();
+    assert_eq!(
+        snapshot_events(events).activation_tokens.last(),
+        Some(&None)
+    );
+}
+
+/// The same as the late case, but with the token sent as soon as `Activate` is
+/// on the wire. It can reach the tray before the event stores its waiting
+/// marker, and must still belong to that event.
+pub fn xdg_activation_token_immediate_assertions(
+    connection: &Connection,
+    service_name: &str,
+    events: &CallbackProbe,
+) {
+    activate_with_token_after(
+        connection,
+        service_name,
+        Duration::ZERO,
+        "immediate-activate",
+        65,
+        66,
+    );
+    assert_eq!(
+        snapshot_events(events).activation_tokens.last(),
+        Some(&Some("immediate-activate".to_owned()))
+    );
+
+    // Consumed by the running event, so the next event gets none.
+    sni_proxy(connection, service_name)
+        .call::<_, _, ()>("Activate", &(67_i32, 68_i32))
+        .unwrap();
+    assert_eq!(
+        snapshot_events(events).activation_tokens.last(),
+        Some(&None)
+    );
+}
+
+/// A token that arrives after the event the host sent it for has finished is
+/// queued for the next event: the event that triggered it gets none.
+pub fn xdg_activation_token_after_event_assertions(
+    connection: &Connection,
+    service_name: &str,
+    events: &CallbackProbe,
+) {
+    let sni = sni_proxy(connection, service_name);
+
+    // The event runs without a token; it waits at most the grace period for one.
+    sni.call::<_, _, ()>("Activate", &(71_i32, 72_i32)).unwrap();
+    assert_eq!(
+        snapshot_events(events).activation_tokens.last(),
+        Some(&None)
+    );
+
+    // A token sent only after the reply belongs to the next event.
+    sni.call::<_, _, ()>("ProvideXdgActivationToken", &("next-event",))
+        .unwrap();
+    sni.call::<_, _, ()>("Activate", &(73_i32, 74_i32)).unwrap();
+    assert_eq!(
+        snapshot_events(events).activation_tokens.last(),
+        Some(&Some("next-event".to_owned()))
+    );
+}
+
 /// Group-event token attribution, driven through `EventGroup` the way hosts
 /// batch menu events:
 ///

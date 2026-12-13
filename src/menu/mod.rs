@@ -909,47 +909,29 @@ impl<T> fmt::Debug for RawMenuItem<T> {
 }
 
 impl<T> RawMenuItem<T> {
-    /// Compare every serialized field, ignoring the click callback.
-    pub(crate) fn same_props(&self, other: &Self) -> bool {
-        self.r#type == other.r#type
+    /// Whether two items are the very same menu entry.
+    ///
+    /// Only the fields that describe *what* the entry is are compared. The
+    /// mutable presentation state (`enabled`, `visible`, `toggle_state`,
+    /// `disposition`) is ignored on purpose, so a state change updates the
+    /// item in place instead of replacing it.
+    pub(crate) fn same_item(&self, other: &Self) -> bool {
+        self.compatible_with(other)
             && self.label == other.label
             && self.accessible_desc == other.accessible_desc
-            && self.enabled == other.enabled
-            && self.visible == other.visible
             && self.icon_name == other.icon_name
             && self.icon_data == other.icon_data
             && self.shortcut == other.shortcut
-            && self.toggle_type == other.toggle_type
-            && self.toggle_state == other.toggle_state
-            && self.disposition == other.disposition
-            && self.is_submenu == other.is_submenu
-    }
-
-    /// Hash of every serialized field, used to speed up menu diffing.
-    ///
-    /// This is only an equality pre-filter; callers still verify hash matches
-    /// with [`Self::same_props`], so a fast, non-cryptographic hasher is fine.
-    pub(crate) fn props_hash(&self) -> u64 {
-        use std::hash::{Hash, Hasher};
-
-        let mut hasher = rustc_hash::FxHasher::default();
-        self.r#type.hash(&mut hasher);
-        self.label.hash(&mut hasher);
-        self.accessible_desc.hash(&mut hasher);
-        self.enabled.hash(&mut hasher);
-        self.visible.hash(&mut hasher);
-        self.icon_name.hash(&mut hasher);
-        self.icon_data.hash(&mut hasher);
-        self.shortcut.hash(&mut hasher);
-        self.toggle_type.hash(&mut hasher);
-        self.toggle_state.hash(&mut hasher);
-        self.disposition.hash(&mut hasher);
-        self.is_submenu.hash(&mut hasher);
-        hasher.finish()
     }
 
     /// Whether two items are the same kind of entry, so a property update can
-    /// be applied in place instead of replacing the whole item.
+    /// be applied in place (reuse the id) instead of replacing the whole item.
+    ///
+    /// When this returns `false` the id MUST be replaced. Reporting these
+    /// properties through `ItemsPropertiesUpdated` is invalid, implementations
+    /// do not handle an item changing its `type`, `toggle-type` or
+    /// `children-display` in place. The only valid update is to drop the old id,
+    /// insert a new one and emit `LayoutUpdated`.
     pub(crate) fn compatible_with(&self, other: &Self) -> bool {
         self.r#type == other.r#type
             && self.toggle_type == other.toggle_type
@@ -1040,20 +1022,19 @@ impl<T> RawMenuItem<T> {
         properties
     }
 
+    /// Properties that changed between a pair of items sharing an id.
+    ///
+    /// Both items must be [`Self::compatible_with`] each other: `diff_menu`
+    /// only keeps an id when that holds, so the identity properties (`type`,
+    /// `toggle-type`, `children-display`) can never change here.
     pub(crate) fn diff(
         &self,
         other: &Self,
     ) -> Option<(FxHashMap<MenuProperty, OwnedVariant>, PropertySet)> {
+        debug_assert!(self.compatible_with(other));
         let default = Self::default();
         let mut updated_props: FxHashMap<MenuProperty, OwnedVariant> = FxHashMap::default();
         let mut removed_props = PropertySet::empty();
-        if self.r#type != other.r#type {
-            if other.r#type == default.r#type {
-                removed_props += MenuProperty::Type;
-            } else {
-                updated_props.insert(MenuProperty::Type, other.r#type.into());
-            }
-        }
         if self.label != other.label {
             if other.label == default.label {
                 removed_props += MenuProperty::Label;
@@ -1122,13 +1103,6 @@ impl<T> RawMenuItem<T> {
                 );
             }
         }
-        if self.toggle_type != other.toggle_type {
-            if other.toggle_type == default.toggle_type {
-                removed_props += MenuProperty::ToggleType;
-            } else {
-                updated_props.insert(MenuProperty::ToggleType, other.toggle_type.into());
-            }
-        }
         if self.toggle_state != other.toggle_state {
             if other.toggle_state == default.toggle_state {
                 removed_props += MenuProperty::ToggleState;
@@ -1144,16 +1118,6 @@ impl<T> RawMenuItem<T> {
                 removed_props += MenuProperty::Disposition;
             } else {
                 updated_props.insert(MenuProperty::Disposition, other.disposition.into());
-            }
-        }
-        if self.is_submenu != other.is_submenu {
-            if other.is_submenu {
-                updated_props.insert(
-                    MenuProperty::ChildrenDisplay,
-                    <OwnedVariant as From<Str>>::from(Str::from_static("submenu")),
-                );
-            } else {
-                removed_props += MenuProperty::ChildrenDisplay;
             }
         }
         if updated_props.is_empty() && removed_props.is_empty() {
@@ -1474,6 +1438,66 @@ mod test {
         assert!(sub
             .to_dbus_map(&PropertyFilter::default())
             .contains_key(&MenuProperty::ChildrenDisplay));
+    }
+
+    #[test]
+    fn same_item_compares_identity_and_ignores_state() {
+        fn item() -> RawMenuItem<()> {
+            StandardItem {
+                label: "Open".into(),
+                accessible_desc: "Open the file".into(),
+                icon_name: "document-open".into(),
+                icon_data: vec![1, 2, 3],
+                shortcut: vec![vec!["Control".into(), "O".into()]],
+                ..Default::default()
+            }
+            .into()
+        }
+
+        let base = item();
+        assert!(base.same_item(&item()));
+
+        // Presentation state is not part of the identity.
+        let mut stateful = item();
+        stateful.enabled = false;
+        stateful.visible = false;
+        stateful.toggle_state = ToggleState::On;
+        stateful.disposition = Disposition::Warning;
+        assert!(base.same_item(&stateful));
+
+        // Every identity field is.
+        let mutations: [fn(&mut RawMenuItem<()>); 5] = [
+            |item| item.label = "Close".into(),
+            |item| item.accessible_desc = "Close the file".into(),
+            |item| item.icon_name = "document-close".into(),
+            |item| item.icon_data = vec![4, 5, 6],
+            |item| item.shortcut = vec![vec!["Control".into(), "W".into()]],
+        ];
+        for mutate in mutations {
+            let mut mutated = item();
+            mutate(&mut mutated);
+            assert!(!base.same_item(&mutated));
+        }
+
+        // The entry kind is part of the identity as well.
+        let separator = RawMenuItem::<()> {
+            r#type: ItemType::Separator,
+            label: "Open".into(),
+            ..Default::default()
+        };
+        assert!(!base.same_item(&separator));
+        let checkmark: RawMenuItem<()> = CheckmarkItem {
+            label: "Open".into(),
+            ..Default::default()
+        }
+        .into();
+        assert!(!base.same_item(&checkmark));
+        let submenu: RawMenuItem<()> = SubMenu {
+            label: "Open".into(),
+            ..Default::default()
+        }
+        .into();
+        assert!(!base.same_item(&submenu));
     }
 
     #[test]

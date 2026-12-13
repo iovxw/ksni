@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use futures_util::{future::Either, StreamExt};
 use pastey::paste;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use zbus::fdo::DBusProxy;
 use zbus::object_server::SignalEmitter;
 use zbus::Connection;
@@ -532,199 +532,44 @@ fn diff_menu<T>(
 
 /// Align the children of one parent. Returns, for every new child, the id of
 /// the old child it reuses.
+///
+/// Ids are kept while the level's layout is unchanged to reduce LayoutUpdated
+/// Once the layout changed, an id is only reused for the same item
 fn match_children<T>(
     old: &FxHashMap<i32, MenuItemEntry<T>>,
     old_children: &[i32],
     new_flat: &[(menu::RawMenuItem<T>, Vec<usize>)],
     new_children: &[usize],
 ) -> Vec<Option<i32>> {
-    let old_len = old_children.len();
-    let new_len = new_children.len();
-    let mut matches = vec![None; new_len];
+    let new_item = |position: usize| &new_flat[new_children[position]].0;
 
-    if old_len == 0 || new_len == 0 {
-        return matches;
+    // Fast path: nothing moved, was added or was removed
+    if old_children.len() == new_children.len()
+        && old_children.iter().enumerate().all(|(position, &id)| {
+            old.get(&id)
+                .is_some_and(|entry| entry.item.compatible_with(new_item(position)))
+        })
+    {
+        return old_children.iter().copied().map(Some).collect();
     }
 
-    // Fast path: an unchanged prefix/suffix only needs a linear scan. This
-    // covers the common "nothing changed" case without building an LCS table,
-    // and keeps single-item edits near either end cheap in large menus.
-    let mut prefix = 0;
-    while prefix < old_len.min(new_len) {
-        let Some(old_entry) = old.get(&old_children[prefix]) else {
-            break;
-        };
-        if !old_entry.item.same_props(&new_flat[new_children[prefix]].0) {
-            break;
-        }
-        matches[prefix] = Some(old_children[prefix]);
-        prefix += 1;
-    }
-
-    let mut suffix = 0;
-    while suffix < (old_len - prefix).min(new_len - prefix) {
-        let old_position = old_len - 1 - suffix;
-        let new_position = new_len - 1 - suffix;
-        let Some(old_entry) = old.get(&old_children[old_position]) else {
-            break;
-        };
-        if !old_entry
-            .item
-            .same_props(&new_flat[new_children[new_position]].0)
-        {
-            break;
-        }
-        matches[new_position] = Some(old_children[old_position]);
-        suffix += 1;
-    }
-
-    let old_start = prefix;
-    let old_end = old_len - suffix;
-    let new_start = prefix;
-    let new_end = new_len - suffix;
-    let old_mid_len = old_end - old_start;
-    let new_mid_len = new_end - new_start;
-
-    if old_mid_len == 0 || new_mid_len == 0 {
-        return matches;
-    }
-
-    let old_entries: Vec<Option<&MenuItemEntry<T>>> = (old_start..old_end)
-        .map(|position| old.get(&old_children[position]))
-        .collect();
-    let old_keys: Vec<Option<u64>> = old_entries
-        .iter()
-        .map(|entry| entry.map(|entry| entry.item.props_hash()))
-        .collect();
-    let new_keys: Vec<u64> = (new_start..new_end)
-        .map(|position| new_flat[new_children[position]].0.props_hash())
-        .collect();
-
-    // If no middle item can match exactly, the LCS has no anchors and its
-    // result is the same as positional pairing. Skip the quadratic table.
-    let has_exact_match = if old_mid_len <= new_mid_len {
-        let new_keys: FxHashSet<u64> = new_keys.iter().copied().collect();
-        old_keys.iter().flatten().any(|key| new_keys.contains(key))
-    } else {
-        let old_keys: FxHashSet<u64> = old_keys.iter().flatten().copied().collect();
-        new_keys.iter().any(|key| old_keys.contains(key))
-    };
-
-    // Bound the LCS table on the changed section only; very large sections use
-    // positional pairing.
-    if !has_exact_match || old_mid_len.saturating_mul(new_mid_len) > 1_000_000 {
-        pair_gap(
-            old,
-            old_children,
-            new_flat,
-            new_children,
-            &mut matches,
-            old_start,
-            old_end,
-            new_start,
-            new_end,
-        );
-        return matches;
-    }
-
-    let equal = |old_index: usize, new_index: usize| -> bool {
-        old_keys[old_index] == Some(new_keys[new_index])
-            && old_entries[old_index].is_some_and(|entry| {
-                entry
-                    .item
-                    .same_props(&new_flat[new_children[new_start + new_index]].0)
-            })
-    };
-
-    // dp[i][j] = LCS length of the changed sections old[i..] and new[j..].
-    let stride = new_mid_len + 1;
-    let mut dp = vec![0u32; (old_mid_len + 1) * stride];
-    for i in (0..old_mid_len).rev() {
-        for j in (0..new_mid_len).rev() {
-            let index = i * stride + j;
-            dp[index] = if equal(i, j) {
-                dp[(i + 1) * stride + j + 1] + 1
-            } else {
-                dp[(i + 1) * stride + j].max(dp[index + 1])
-            };
-        }
-    }
-
-    let mut anchors = Vec::new();
-    let (mut i, mut j) = (0, 0);
-    while i < old_mid_len && j < new_mid_len {
-        if equal(i, j) {
-            anchors.push((old_start + i, new_start + j));
-            i += 1;
-            j += 1;
-        } else if dp[(i + 1) * stride + j] >= dp[i * stride + j + 1] {
-            i += 1;
-        } else {
-            j += 1;
-        }
-    }
-
-    let mut previous_old = old_start;
-    let mut previous_new = new_start;
-    for (anchor_old, anchor_new) in anchors {
-        pair_gap(
-            old,
-            old_children,
-            new_flat,
-            new_children,
-            &mut matches,
-            previous_old,
-            anchor_old,
-            previous_new,
-            anchor_new,
-        );
-        matches[anchor_new] = Some(old_children[anchor_old]);
-        previous_old = anchor_old + 1;
-        previous_new = anchor_new + 1;
-    }
-    pair_gap(
-        old,
-        old_children,
-        new_flat,
-        new_children,
-        &mut matches,
-        previous_old,
-        old_end,
-        previous_new,
-        new_end,
-    );
-
-    matches
-}
-
-/// Pair the items between two LCS anchors positionally when they are still the
-/// same kind of entry. Anything else is treated as removed/inserted.
-#[allow(clippy::too_many_arguments)]
-fn pair_gap<T>(
-    old: &FxHashMap<i32, MenuItemEntry<T>>,
-    old_children: &[i32],
-    new_flat: &[(menu::RawMenuItem<T>, Vec<usize>)],
-    new_children: &[usize],
-    matches: &mut [Option<i32>],
-    old_start: usize,
-    old_end: usize,
-    new_start: usize,
-    new_end: usize,
-) {
-    let count = (old_end - old_start).min(new_end - new_start);
-    for offset in 0..count {
-        let old_position = old_start + offset;
-        let new_position = new_start + offset;
-        let Some(old_entry) = old.get(&old_children[old_position]) else {
-            continue;
-        };
-        if old_entry
-            .item
-            .compatible_with(&new_flat[new_children[new_position]].0)
-        {
-            matches[new_position] = Some(old_children[old_position]);
-        }
-    }
+    // The layout changed: only the very same item may keep its id
+    // Same-level menus are small, so a linear search is enough
+    let mut used = vec![false; old_children.len()];
+    (0..new_children.len())
+        .map(|position| {
+            let item = new_item(position);
+            let (index, id) = old_children
+                .iter()
+                .copied()
+                .enumerate()
+                .find(|(index, id)| {
+                    !used[*index] && old.get(id).is_some_and(|entry| entry.item.same_item(item))
+                })?;
+            used[index] = true;
+            Some(id)
+        })
+        .collect()
 }
 
 // dbus methods
@@ -1460,6 +1305,236 @@ mod tests {
         assert!(diff.updated_props.is_empty());
         assert!(diff.removed_props.is_empty());
         assert_eq!(next_item_id, service.next_item_id);
+    }
+
+    /// A flat menu built from a list of entries, for diffing tests.
+    #[derive(Clone)]
+    struct ListEntry {
+        label: &'static str,
+        icon_name: &'static str,
+        separator: bool,
+    }
+
+    impl ListEntry {
+        fn item(label: &'static str) -> Self {
+            Self {
+                label,
+                icon_name: "",
+                separator: false,
+            }
+        }
+
+        fn with_icon(label: &'static str, icon_name: &'static str) -> Self {
+            Self {
+                label,
+                icon_name,
+                separator: false,
+            }
+        }
+
+        fn separator() -> Self {
+            Self {
+                label: "",
+                icon_name: "",
+                separator: true,
+            }
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct ListTray {
+        entries: Vec<ListEntry>,
+    }
+
+    impl ListTray {
+        fn new(entries: &[ListEntry]) -> Self {
+            Self {
+                entries: entries.to_vec(),
+            }
+        }
+    }
+
+    impl Tray for ListTray {
+        fn id(&self) -> String {
+            "list-tray".into()
+        }
+
+        fn menu(&self) -> Vec<crate::MenuItem<Self>> {
+            self.entries
+                .iter()
+                .map(|entry| {
+                    if entry.separator {
+                        crate::MenuItem::Separator
+                    } else {
+                        StandardItem {
+                            label: entry.label.into(),
+                            icon_name: entry.icon_name.into(),
+                            ..Default::default()
+                        }
+                        .into()
+                    }
+                })
+                .collect()
+        }
+    }
+
+    /// Diff `old` against `new`, returning the diff, the root's old child ids,
+    /// the first id handed out and the next free id.
+    fn diff_list(
+        old: &[ListEntry],
+        new: &[ListEntry],
+    ) -> (super::MenuDiff<ListTray>, Vec<i32>, i32, i32) {
+        let service = Service::new(ListTray::new(old)).state;
+        let service = blocking_lock_service(&service);
+        let old_children = service.menu.get(&0).unwrap().children.clone();
+        let base = service.next_item_id;
+        let mut next_item_id = base;
+        let diff = super::diff_menu(
+            &service.menu,
+            crate::menu::menu_flatten(ListTray::new(new).menu()),
+            &mut next_item_id,
+        );
+        (diff, old_children, base, next_item_id)
+    }
+
+    #[test]
+    fn diff_unchanged_layout_reuses_ids_for_property_changes() {
+        let (diff, old_children, base, next_item_id) = diff_list(
+            &[ListEntry::item("a"), ListEntry::item("b")],
+            &[ListEntry::with_icon("a", "icon-a"), ListEntry::item("b")],
+        );
+
+        assert_eq!(next_item_id, base, "no new ids are needed");
+        assert!(diff.changed_parents.is_empty());
+        assert_eq!(diff.menu.get(&0).unwrap().children, old_children);
+        assert_eq!(diff.updated_props.len(), 1);
+        assert!(diff.removed_props.is_empty());
+    }
+
+    #[test]
+    fn diff_changed_layout_requires_same_item_to_reuse_ids() {
+        let (diff, old_children, base, next_item_id) = diff_list(
+            &[
+                ListEntry::item("a"),
+                ListEntry::item("b"),
+                ListEntry::item("c"),
+            ],
+            &[
+                ListEntry::item("a"),
+                ListEntry::item("renamed"),
+                ListEntry::item("c"),
+                ListEntry::item("d"),
+            ],
+        );
+
+        assert_eq!(next_item_id, base + 2);
+        assert_eq!(diff.changed_parents, vec![0]);
+        let children = &diff.menu.get(&0).unwrap().children;
+        assert_eq!(children.len(), 4);
+        assert_eq!(children[0], old_children[0], "a keeps its id");
+        assert_eq!(children[2], old_children[2], "c keeps its id");
+        assert!(
+            !children.contains(&old_children[1]),
+            "the renamed item is not the same item any more"
+        );
+        assert_eq!(children[1], base);
+        assert_eq!(children[3], base + 1);
+        assert!(
+            diff.updated_props.is_empty(),
+            "a replaced item is inserted instead of updated"
+        );
+    }
+
+    #[test]
+    fn diff_changed_layout_keeps_ids_of_moved_items() {
+        let (diff, old_children, base, next_item_id) = diff_list(
+            &[
+                ListEntry::item("a"),
+                ListEntry::item("b"),
+                ListEntry::item("c"),
+            ],
+            &[
+                ListEntry::item("b"),
+                ListEntry::item("a"),
+                ListEntry::item("c"),
+                ListEntry::item("d"),
+            ],
+        );
+
+        assert_eq!(next_item_id, base + 1);
+        assert_eq!(
+            diff.menu.get(&0).unwrap().children,
+            vec![old_children[1], old_children[0], old_children[2], base],
+            "moving an item keeps its id, only the order changes"
+        );
+        assert_eq!(diff.changed_parents, vec![0]);
+        assert!(diff.updated_props.is_empty());
+    }
+
+    #[test]
+    fn diff_duplicate_items_get_distinct_ids() {
+        let (diff, old_children, base, next_item_id) = diff_list(
+            &[ListEntry::item("a")],
+            &[ListEntry::item("a"), ListEntry::item("a")],
+        );
+
+        assert_eq!(next_item_id, base + 1);
+        assert_eq!(
+            diff.menu.get(&0).unwrap().children,
+            vec![old_children[0], base]
+        );
+        assert_eq!(diff.changed_parents, vec![0]);
+    }
+
+    #[test]
+    fn diff_changed_item_kind_replaces_the_id() {
+        let (diff, old_children, base, next_item_id) = diff_list(
+            &[
+                ListEntry::item("a"),
+                ListEntry::item("b"),
+                ListEntry::item("c"),
+            ],
+            &[
+                ListEntry::item("a"),
+                ListEntry::separator(),
+                ListEntry::item("c"),
+            ],
+        );
+
+        assert_eq!(next_item_id, base + 1);
+        assert_eq!(
+            diff.menu.get(&0).unwrap().children,
+            vec![old_children[0], base, old_children[2]]
+        );
+        assert_eq!(diff.changed_parents, vec![0]);
+        assert!(diff.updated_props.is_empty());
+    }
+
+    #[test]
+    fn diff_shifted_items_in_an_unchanged_layout_are_property_updates() {
+        let (diff, old_children, base, next_item_id) = diff_list(
+            &[
+                ListEntry::item("a"),
+                ListEntry::item("b"),
+                ListEntry::item("c"),
+            ],
+            &[
+                ListEntry::item("b"),
+                ListEntry::item("c"),
+                ListEntry::item("d"),
+            ],
+        );
+
+        assert_eq!(next_item_id, base, "same length stays the same layout");
+        assert!(diff.changed_parents.is_empty());
+        assert_eq!(diff.menu.get(&0).unwrap().children, old_children);
+        assert_eq!(
+            diff.updated_props
+                .iter()
+                .map(|(id, _)| *id)
+                .collect::<Vec<_>>(),
+            old_children
+        );
     }
 
     #[test]

@@ -1310,21 +1310,12 @@ mod tests {
     }
 
     #[test]
-    fn diff_empty_submenu_gets_new_id_when_filled_or_emptied() {
-        let has_children_display = |item: &crate::menu::RawMenuItem<EmptySubmenuTray>| {
-            item.to_dbus_map(&crate::menu::PropertyFilter::default())
-                .contains_key(&crate::menu::MenuProperty::ChildrenDisplay)
-        };
-
+    fn diff_empty_submenu_keeps_its_id_when_filled_or_emptied() {
         let service = Service::new(EmptySubmenuTray::default()).state;
         let service = blocking_lock_service(&service);
         let root_children = service.menu.get(&0).unwrap().children.clone();
         let submenu_id = root_children[0];
-        let other_id = root_children[1];
         assert!(service.menu.get(&submenu_id).unwrap().children.is_empty());
-        assert!(!has_children_display(
-            &service.menu.get(&submenu_id).unwrap().item
-        ));
 
         let mut next_item_id = service.next_item_id;
         let filled = super::diff_menu(
@@ -1332,49 +1323,34 @@ mod tests {
             crate::menu::menu_flatten(EmptySubmenuTray { filled: true }.menu()),
             &mut next_item_id,
         );
-        // Root layout changed because the empty-item id was replaced by a new submenu id.
-        assert_eq!(filled.changed_parents, vec![0]);
-        let filled_root_children = filled.menu.get(&0).unwrap().children.clone();
-        let filled_submenu_id = filled_root_children[0];
-        assert_ne!(filled_submenu_id, submenu_id);
-        assert_eq!(filled_root_children[1], other_id);
-        assert!(!filled.menu.contains_key(&submenu_id));
-        let filled_submenu = filled.menu.get(&filled_submenu_id).unwrap();
-        assert!(has_children_display(&filled_submenu.item));
-        assert_eq!(filled_submenu.children, vec![service.next_item_id + 1]);
-        assert_eq!(next_item_id, service.next_item_id + 2);
+        assert_eq!(filled.changed_parents, vec![submenu_id]);
+        assert_eq!(filled.menu.get(&0).unwrap().children, root_children);
+        assert!(filled.menu.contains_key(&submenu_id));
+        assert_eq!(
+            filled.menu.get(&submenu_id).unwrap().children,
+            vec![service.next_item_id]
+        );
+        assert_eq!(next_item_id, service.next_item_id + 1);
         assert!(filled.updated_props.is_empty());
-        assert!(filled.removed_props.is_empty());
 
         drop(service);
 
         let service = Service::new(EmptySubmenuTray { filled: true }).state;
         let service = blocking_lock_service(&service);
         let submenu_id = service.menu.get(&0).unwrap().children[0];
-        let other_id = service.menu.get(&0).unwrap().children[1];
         let child_id = service.menu.get(&submenu_id).unwrap().children[0];
-        assert!(has_children_display(
-            &service.menu.get(&submenu_id).unwrap().item
-        ));
         let mut next_item_id = service.next_item_id;
         let emptied = super::diff_menu(
             &service.menu,
             crate::menu::menu_flatten(EmptySubmenuTray::default().menu()),
             &mut next_item_id,
         );
-        assert_eq!(emptied.changed_parents, vec![0]);
-        let emptied_root_children = emptied.menu.get(&0).unwrap().children.clone();
-        let emptied_submenu_id = emptied_root_children[0];
-        assert_ne!(emptied_submenu_id, submenu_id);
-        assert_eq!(emptied_root_children[1], other_id);
-        assert!(!emptied.menu.contains_key(&submenu_id));
+        assert_eq!(emptied.changed_parents, vec![submenu_id]);
+        assert!(emptied.menu.contains_key(&submenu_id));
+        assert!(emptied.menu.get(&submenu_id).unwrap().children.is_empty());
         assert!(!emptied.menu.contains_key(&child_id));
-        let emptied_submenu = emptied.menu.get(&emptied_submenu_id).unwrap();
-        assert!(!has_children_display(&emptied_submenu.item));
-        assert!(emptied_submenu.children.is_empty());
-        assert_eq!(next_item_id, service.next_item_id + 1);
+        assert_eq!(next_item_id, service.next_item_id);
         assert!(emptied.updated_props.is_empty());
-        assert!(emptied.removed_props.is_empty());
     }
 
     #[test]
@@ -2029,7 +2005,10 @@ mod tests {
                                         .into(),
                                         crate::dbus_interface::Layout {
                                             id: 32,
-                                            properties: properties! { MenuProperty::Label => "3.0.0.2" },
+                                            properties: properties! {
+                                                MenuProperty::Label => "3.0.0.2",
+                                                MenuProperty::ChildrenDisplay => "submenu",
+                                            },
                                             children: vec![],
                                         }
                                         .into(),
@@ -2052,7 +2031,10 @@ mod tests {
                             .into(),
                             crate::dbus_interface::Layout {
                                 id: 35,
-                                properties: properties! { MenuProperty::Label => "3.2" },
+                                properties: properties! {
+                                    MenuProperty::Label => "3.2",
+                                    MenuProperty::ChildrenDisplay => "submenu",
+                                },
                                 children: vec![],
                             }
                             .into(),
@@ -2083,7 +2065,10 @@ mod tests {
                                     .into(),
                                     crate::dbus_interface::Layout {
                                         id: 40,
-                                        properties: properties! { MenuProperty::Label => "3.4.2" },
+                                        properties: properties! {
+                                            MenuProperty::Label => "3.4.2",
+                                            MenuProperty::ChildrenDisplay => "submenu",
+                                        },
                                         children: vec![],
                                     }
                                     .into(),
@@ -2095,7 +2080,10 @@ mod tests {
                     .into(),
                     crate::dbus_interface::Layout {
                         id: 41,
-                        properties: properties! { MenuProperty::Label => "4" },
+                        properties: properties! {
+                            MenuProperty::Label => "4",
+                            MenuProperty::ChildrenDisplay => "submenu",
+                        },
                         children: vec![],
                     }
                     .into(),
@@ -2120,7 +2108,10 @@ mod tests {
                             .into(),
                             crate::dbus_interface::Layout {
                                 id: 45,
-                                properties: properties! { MenuProperty::Label => "6.1" },
+                                properties: properties! {
+                                    MenuProperty::Label => "6.1",
+                                    MenuProperty::ChildrenDisplay => "submenu",
+                                },
                                 children: vec![],
                             }
                             .into(),

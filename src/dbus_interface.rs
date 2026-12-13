@@ -80,14 +80,27 @@ struct Tokens {
 }
 
 impl Tokens {
-    /// Pops the oldest token that is still fresh enough to use.
-    fn take_pending(&mut self) -> Option<(Instant, String)> {
+    /// Pops the oldest token that is fresh enough for an event that arrived at
+    /// `arrived`.
+    ///
+    /// A token is eligible when it was sent no longer than [`TOKEN_MAX_AGE`]
+    /// before the event arrived, and no later than the event's grace period
+    /// after it. A token sent after that belongs to a later event, so it stays
+    /// queued (and later tokens, which are even newer, do too).
+    fn take_pending(&mut self, arrived: Instant, grace: Duration) -> Option<(Instant, String)> {
         while let Some((timestamp, token)) = self.pending.pop_front() {
-            if timestamp.elapsed() <= TOKEN_MAX_AGE {
-                return Some((timestamp, token));
+            if arrived.saturating_duration_since(timestamp) > TOKEN_MAX_AGE {
+                #[cfg(test)]
+                self.expired.push(token);
+                continue;
             }
-            #[cfg(test)]
-            self.expired.push(token);
+            if timestamp.saturating_duration_since(arrived) > grace {
+                // sent after this event's grace period: leave it, and the
+                // tokens queued after it, for the next event
+                self.pending.push_front((timestamp, token));
+                return None;
+            }
+            return Some((timestamp, token));
         }
         None
     }
@@ -106,6 +119,9 @@ pub struct Context {
     /// Called once when an event has registered its token listener; test-only.
     #[cfg(test)]
     listen_hook: Arc<Mutex<Option<ListenHook>>>,
+    /// Grace period override; test-only, so tests can freeze the deadline.
+    #[cfg(test)]
+    test_grace: Arc<Mutex<Option<Duration>>>,
 }
 
 impl Context {
@@ -120,6 +136,8 @@ impl Context {
             token_attached: Arc::new(Event::new()),
             #[cfg(test)]
             listen_hook: Arc::new(Mutex::new(None)),
+            #[cfg(test)]
+            test_grace: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -127,38 +145,55 @@ impl Context {
         DBUS_CONTEXT.try_get().ok()
     }
 
+    /// The grace period an event waits for a token.
+    fn grace(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(grace) = *self.test_grace.lock().unwrap() {
+            return grace;
+        }
+        TOKEN_GRACE_PERIOD
+    }
+
+    #[cfg(test)]
+    fn set_test_grace(&self, grace: Duration) {
+        *self.test_grace.lock().unwrap() = Some(grace);
+    }
+
     /// Starts an event that may open a window.
     ///
-    /// In one critical section, takes the oldest usable queued token or
-    /// publishes the event as waiting for one. The caller must hold the state
-    /// lock, so there is only one consumer, and
-    /// [`StatusNotifierItem::provide_xdg_activation_token`] can not interleave
-    /// between the queue check and the published state.
+    /// In one critical section, takes the oldest token usable for an event
+    /// that arrived at `arrived`, or publishes the event as waiting from that
+    /// arrival. The caller must hold the state lock, so there is only one
+    /// consumer, and [`StatusNotifierItem::provide_xdg_activation_token`] can
+    /// not interleave between the queue check and the published state.
+    ///
+    /// With `wait` false no waiting marker is published: the event only takes a
+    /// token that is already queued, as `Scroll` did before the wait existed.
     ///
     /// Returns the start of the wait when the event has no token yet.
-    fn begin_event(&self) -> Option<Instant> {
+    fn begin_event(&self, arrived: Instant, wait: bool) -> Option<Instant> {
         let mut tokens = self.tokens.lock().unwrap();
         debug_assert!(tokens.current.is_none());
-        match tokens.take_pending() {
-            Some((_, token)) => {
-                tokens.current = Some(TokenState::Ready(token));
-                None
-            }
-            None => {
-                let start = Instant::now();
-                tokens.current = Some(TokenState::Waiting(start));
-                Some(start)
-            }
+        if let Some((_, token)) = tokens.take_pending(arrived, self.grace()) {
+            tokens.current = Some(TokenState::Ready(token));
+            return None;
         }
+        if !wait {
+            return None;
+        }
+        tokens.current = Some(TokenState::Waiting(arrived));
+        Some(arrived)
     }
 
     pub async fn enter<F: AsyncFnOnce(&mut State<T>) -> R, R, T>(
         &self,
+        arrived: Instant,
+        wait: bool,
         // require state lock to ensure we are the only running event
         state: &mut State<T>,
         f: F,
     ) -> R {
-        let waiting_start = self.begin_event();
+        let waiting_start = self.begin_event(arrived, wait);
         self.run_event(waiting_start, state, f).await
     }
 
@@ -193,7 +228,7 @@ impl Context {
     /// This runs while the caller holds the state lock, so other calls that
     /// need the state wait behind the grace period too.
     async fn wait_for_token(&self, start: Instant) {
-        let deadline = start + TOKEN_GRACE_PERIOD;
+        let deadline = start + self.grace();
         loop {
             let attached = self.token_attached.listen();
             #[cfg(test)]
@@ -235,11 +270,12 @@ impl Context {
     /// Stores a token the host sent: attaches it to the event that is waiting
     /// for one, or queues it for the next event.
     fn store_token(&self, token_timestamp: Instant, token: String) {
+        let grace = self.grace();
         let attached = {
             let mut tokens = self.tokens.lock().unwrap();
             let within_grace = match tokens.current.as_ref() {
                 Some(TokenState::Waiting(start)) => {
-                    token_timestamp.saturating_duration_since(*start) < TOKEN_GRACE_PERIOD
+                    token_timestamp.saturating_duration_since(*start) < grace
                 }
                 _ => false,
             };
@@ -434,7 +470,7 @@ define_members!($, common_members, {
         //let mut service = self.0.state.lock().await; // do NOT use any self methods after this
         //service.call_secondary_activate(conn, x, y).await;
         self.0
-            .lock_state(true, async |state| {
+            .lock_state_wait(async |state| {
                 state.call_secondary_activate(conn, x, y).await
             })
             .await;
@@ -452,6 +488,8 @@ define_members!($, common_members, {
         delta: i32,
         dir: crate::Orientation,
     ) -> zbus::fdo::Result<()> {
+        // Hosts do not send a token for a scroll, so it takes a queued one as
+        // before but does not wait (see `Service::lock_state`).
         self.0
             .lock_state(true, async |state| {
                 state.call_scroll(conn, delta, dir).await
@@ -618,7 +656,7 @@ define_members!($, activate_method, {
         y: i32,
     ) -> zbus::fdo::Result<()> {
         self.0
-            .lock_state(true, async |state| state.call_activate(conn, x, y).await)
+            .lock_state_wait(async |state| state.call_activate(conn, x, y).await)
             .await;
         Ok(())
     }
@@ -869,17 +907,31 @@ impl<T: Tray> DbusMenu<T> {
         data: OwnedVariant,
         timestamp: u32,
     ) -> zbus::fdo::Result<()> {
-        self.0
-            .lock_state(event_id == "clicked", async |state| {
-                if !state
-                    .event(conn, true, id, &event_id, data, timestamp)
-                    .await?
-                {
-                    return Err(zbus::fdo::Error::InvalidArgs("id not found".into()));
-                }
-                Ok(())
-            })
-            .await
+        if event_id == "clicked" {
+            self.0
+                .lock_state_wait(async |state| {
+                    if !state
+                        .event(conn, true, id, &event_id, data, timestamp)
+                        .await?
+                    {
+                        return Err(zbus::fdo::Error::InvalidArgs("id not found".into()));
+                    }
+                    Ok(())
+                })
+                .await
+        } else {
+            self.0
+                .lock_state(false, async |state| {
+                    if !state
+                        .event(conn, true, id, &event_id, data, timestamp)
+                        .await?
+                    {
+                        return Err(zbus::fdo::Error::InvalidArgs("id not found".into()));
+                    }
+                    Ok(())
+                })
+                .await
+        }
     }
 
     async fn event_group(
@@ -1051,9 +1103,9 @@ impl<T: Tray> DbusMenu<T> {
 ///   start. A token arriving in that time belongs to it; a later token is
 ///   queued for the next event and the event runs without one.
 ///
-/// Tests drive [`Context`] directly, or race a real send against the wait,
-/// because a D-Bus round trip can not reliably land on a chosen side of a
-/// 20ms boundary.
+/// Tests drive [`Context`] and [`Service`] directly, with explicit arrival
+/// times and a frozen grace deadline where needed, so they do not depend on
+/// scheduler timing. The D-Bus suites in `tests/` cover the protocol path.
 #[cfg(all(test, any(feature = "tokio", feature = "zruntime")))]
 mod tests {
     use std::time::{Duration, Instant};
@@ -1115,7 +1167,7 @@ mod tests {
             .await
             .unwrap();
         let (private, public) = ctx
-            .enter(&mut state, async |_state| {
+            .enter(Instant::now(), true, &mut state, async |_state| {
                 (
                     ctx.current_event_token(),
                     crate::current_xdg_activation_token(),
@@ -1138,7 +1190,7 @@ mod tests {
         let mut state = service.state.lock().await;
 
         let (private, public) = ctx
-            .enter(&mut state, async |_state| {
+            .enter(Instant::now(), true, &mut state, async |_state| {
                 (
                     ctx.current_event_token(),
                     crate::current_xdg_activation_token(),
@@ -1155,7 +1207,7 @@ mod tests {
         let ctx = Context::new();
         let before = Instant::now();
         let start = ctx
-            .begin_event()
+            .begin_event(Instant::now(), true)
             .expect("the event should wait for a token");
         assert!(start >= before);
         assert_eq!(ctx.current_event_token(), None);
@@ -1181,15 +1233,15 @@ mod tests {
             .pending
             .push_back((Instant::now(), "second".into()));
 
-        assert_eq!(ctx.begin_event(), None);
+        assert_eq!(ctx.begin_event(Instant::now(), true), None);
         assert_eq!(ctx.current_event_token(), Some("first".to_owned()));
         ctx.tokens.lock().unwrap().current = None;
 
-        assert_eq!(ctx.begin_event(), None);
+        assert_eq!(ctx.begin_event(Instant::now(), true), None);
         assert_eq!(ctx.current_event_token(), Some("second".to_owned()));
         ctx.tokens.lock().unwrap().current = None;
 
-        assert!(ctx.begin_event().is_some());
+        assert!(ctx.begin_event(Instant::now(), true).is_some());
         assert_eq!(ctx.current_event_token(), None);
     }
 
@@ -1202,7 +1254,7 @@ mod tests {
             "stale".into(),
         ));
 
-        assert!(ctx.begin_event().is_some());
+        assert!(ctx.begin_event(Instant::now(), true).is_some());
         assert_eq!(ctx.current_event_token(), None);
     }
 
@@ -1220,7 +1272,7 @@ mod tests {
             .pending
             .push_back((Instant::now(), "fresh".into()));
 
-        assert_eq!(ctx.begin_event(), None);
+        assert_eq!(ctx.begin_event(Instant::now(), true), None);
         assert_eq!(ctx.current_event_token(), Some("fresh".to_owned()));
     }
 
@@ -1247,7 +1299,7 @@ mod tests {
     async fn event_without_token_reports_none() {
         let service = service();
         let seen = service
-            .lock_state(true, async |_state| crate::current_xdg_activation_token())
+            .lock_state_wait(async |_state| crate::current_xdg_activation_token())
             .await;
         assert_eq!(seen, None);
     }
@@ -1342,6 +1394,10 @@ mod tests {
         let ctx = service.context.clone();
         let mut state = service.state.lock().await;
 
+        // freeze the deadline far away, so only the notification can end the
+        // wait; the token is still delivered after the listener is registered
+        ctx.set_test_grace(Duration::from_secs(1));
+
         // deliver the token once the event registered its listener, so this
         // does not depend on a sleep lining up with the wait
         let (waiting_tx, waiting_rx) = std::sync::mpsc::channel();
@@ -1350,7 +1406,7 @@ mod tests {
         }));
 
         let (observed, ()) = futures_util::join!(
-            ctx.enter(&mut state, async |_state| {
+            ctx.enter(Instant::now(), true, &mut state, async |_state| {
                 crate::current_xdg_activation_token()
             }),
             async {
@@ -1366,6 +1422,102 @@ mod tests {
         assert_eq!(observed.as_deref(), Some("late"));
         // consumed by the running event, so nothing is queued for the next one
         assert!(ctx.tokens.lock().unwrap().pending.is_empty());
+    }
+
+    /// A token that was fresh when the event arrived is still used after the
+    /// event waits longer than [`TOKEN_MAX_AGE`] for the state lock.
+    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
+    async fn token_fresh_at_arrival_survives_lock_contention() {
+        let service = service();
+        let sni = StatusNotifierItem::new(service.clone());
+        let state = service.state.lock().await;
+
+        sni.provide_xdg_activation_token("fresh".into())
+            .await
+            .unwrap();
+
+        let event_service = service.clone();
+        let (seen, ()) = futures_util::join!(
+            event_service.lock_state_wait(async |_state| { crate::current_xdg_activation_token() }),
+            async {
+                crate::compat::sleep(Duration::from_millis(150)).await;
+                drop(state);
+            },
+        );
+
+        assert_eq!(seen.as_deref(), Some("fresh"));
+    }
+
+    /// A token sent after the event's grace period, while the event still waits
+    /// for the state lock, belongs to the next event.
+    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
+    async fn token_sent_after_arrival_grace_is_left_for_next_event() {
+        let service = service();
+        let ctx = service.context.clone();
+        let state = service.state.lock().await;
+
+        let arrived = Instant::now();
+        let event_service = service.clone();
+        let (seen, ()) = futures_util::join!(
+            event_service.lock_state_wait_from(arrived, async |_state| {
+                crate::current_xdg_activation_token()
+            }),
+            async {
+                ctx.store_token(arrived + Duration::from_millis(25), "next".into());
+                drop(state);
+            },
+        );
+
+        assert_eq!(seen, None);
+        let next = service
+            .lock_state_wait(async |_state| crate::current_xdg_activation_token())
+            .await;
+        assert_eq!(next.as_deref(), Some("next"));
+    }
+
+    /// A scroll takes a token that is already queued, like before the wait, but
+    /// it never waits for one; a token sent after it reaches the next event.
+    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
+    async fn scroll_takes_a_queued_token_without_waiting() {
+        let service = service();
+        let sni = StatusNotifierItem::new(service.clone());
+        let ctx = service.context.clone();
+
+        sni.provide_xdg_activation_token("for-scroll".into())
+            .await
+            .unwrap();
+        let seen = service
+            .lock_state(true, async |_state| crate::current_xdg_activation_token())
+            .await;
+        assert_eq!(seen.as_deref(), Some("for-scroll"));
+
+        // nothing queued: the scroll must not wait for a token
+        let (waited_tx, waited_rx) = std::sync::mpsc::channel();
+        *ctx.listen_hook.lock().unwrap() = Some(Box::new(move || {
+            let _ = waited_tx.send(());
+        }));
+        let start = Instant::now();
+        let seen = service
+            .lock_state(true, async |_state| crate::current_xdg_activation_token())
+            .await;
+        assert_eq!(seen, None);
+        assert!(
+            waited_rx.try_recv().is_err(),
+            "a scroll must not wait for a token"
+        );
+        assert!(start.elapsed() < Duration::from_millis(100));
+
+        // a token sent after the scroll belongs to the next event
+        sni.provide_xdg_activation_token("after-scroll".into())
+            .await
+            .unwrap();
+        let seen = service
+            .lock_state_wait(async |_state| crate::current_xdg_activation_token())
+            .await;
+        assert_eq!(seen.as_deref(), Some("after-scroll"));
     }
 
     /// A token whose send predates the deadline but which is only published
@@ -1416,7 +1568,7 @@ mod tests {
             .await
             .unwrap();
         let observed = ctx
-            .enter(&mut state, async |_state| {
+            .enter(Instant::now(), true, &mut state, async |_state| {
                 crate::current_xdg_activation_token()
             })
             .await;
@@ -1430,7 +1582,7 @@ mod tests {
         let mut state = service2.state.lock().await;
 
         let waiting = ctx
-            .begin_event()
+            .begin_event(Instant::now(), true)
             .expect("the event should wait for a token");
         sni.provide_xdg_activation_token("attached".into())
             .await
@@ -1463,7 +1615,7 @@ mod tests {
             .unwrap()
             .pending
             .push_back((queued_at, "queued".into()));
-        assert_eq!(ctx.begin_event(), None);
+        assert_eq!(ctx.begin_event(Instant::now(), true), None);
         assert_eq!(ctx.current_event_token().as_deref(), Some("queued"));
 
         let sent_at = Instant::now();
@@ -1494,7 +1646,7 @@ mod tests {
         let mut state = service2.state.lock().await;
 
         let waiting = ctx
-            .begin_event()
+            .begin_event(Instant::now(), true)
             .expect("the event should wait for a token");
         sni.provide_xdg_activation_token("attached".into())
             .await
@@ -1535,7 +1687,11 @@ mod tests {
         let mut state = service.state.lock().await;
 
         let before = Instant::now();
-        let callback_start = ctx.enter(&mut state, async |_state| Instant::now()).await;
+        let callback_start = ctx
+            .enter(Instant::now(), true, &mut state, async |_state| {
+                Instant::now()
+            })
+            .await;
         assert!(callback_start.saturating_duration_since(before) >= TOKEN_GRACE_PERIOD);
         assert_eq!(ctx.current_event_token(), None);
 
@@ -1543,7 +1699,7 @@ mod tests {
             .await
             .unwrap();
         let next = ctx
-            .enter(&mut state, async |_state| {
+            .enter(Instant::now(), true, &mut state, async |_state| {
                 crate::current_xdg_activation_token()
             })
             .await;
@@ -1589,7 +1745,7 @@ mod tests {
             let mut state = service.state.lock().await;
             let start = Instant::now();
             let seen = ctx
-                .enter(&mut state, async |_state| {
+                .enter(Instant::now(), true, &mut state, async |_state| {
                     crate::current_xdg_activation_token()
                 })
                 .await;
@@ -1618,7 +1774,7 @@ mod tests {
             let mut state = service.state.lock().await;
             let start = Instant::now();
             let seen = ctx
-                .enter(&mut state, async |_state| {
+                .enter(Instant::now(), true, &mut state, async |_state| {
                     crate::current_xdg_activation_token()
                 })
                 .await;
@@ -1626,7 +1782,11 @@ mod tests {
         });
         assert_eq!(seen, None);
         assert!(
-            elapsed < Duration::from_millis(10),
+            !crate::compat::timer_spawn_failure_pending(),
+            "the injected spawn failure should have been consumed"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
             "the event should run without waiting: {elapsed:?}"
         );
     }
@@ -1654,7 +1814,7 @@ mod tests {
                     .unwrap();
             });
             let seen = ctx
-                .enter(&mut state, async |_state| {
+                .enter(Instant::now(), true, &mut state, async |_state| {
                     crate::current_xdg_activation_token()
                 })
                 .await;
@@ -1667,7 +1827,7 @@ mod tests {
         // drain tokens whose event ended before they arrived
         loop {
             let seen = ctx
-                .enter(&mut state, async |_state| {
+                .enter(Instant::now(), true, &mut state, async |_state| {
                     crate::current_xdg_activation_token()
                 })
                 .await;

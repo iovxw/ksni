@@ -1026,26 +1026,37 @@ fn activate_with_token_after(
 
 /// A host that does not wait for the reply before sending the token, like
 /// GNOME's AppIndicator extension, sends it while `Activate` may still be in
-/// flight. The event that triggered it sees the token, and the token is not
-/// left over for the next event.
+/// flight. The token reaches one of the two events that follow and is never
+/// lost.
+///
+/// This is protocol coverage only: the token may arrive before the event, while
+/// it waits, or after its grace period, depending on scheduling. The exact
+/// in-window timing is proven by `event_waits_for_token_sent_while_it_runs`.
 pub fn xdg_activation_token_late_assertions(
     connection: &Connection,
     service_name: &str,
     events: &CallbackProbe,
 ) {
     activate_with_token_after(connection, service_name, "late-activate", 61, 62);
-    assert_eq!(
-        snapshot_events(events).activation_tokens.last(),
-        Some(&Some("late-activate".to_owned()))
-    );
 
-    // The running event consumed the token, so the next event gets none.
+    // The token is either attached to the event above or queued for this one.
     sni_proxy(connection, service_name)
         .call::<_, _, ()>("Activate", &(63_i32, 64_i32))
         .unwrap();
+
+    let tokens = snapshot_events(events).activation_tokens;
+    let tail = &tokens[tokens.len().saturating_sub(2)..];
     assert_eq!(
-        snapshot_events(events).activation_tokens.last(),
-        Some(&None)
+        tail.iter()
+            .filter(|token| token.as_deref() == Some("late-activate"))
+            .count(),
+        1,
+        "the token should reach exactly one event: {tail:?}"
+    );
+    assert_eq!(
+        tail.iter().filter(|token| token.is_none()).count(),
+        1,
+        "the other event should get none: {tail:?}"
     );
 }
 

@@ -5,6 +5,7 @@ use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 use futures_util::{future::Either, StreamExt};
 use pastey::paste;
@@ -216,39 +217,64 @@ impl<T: Tray> Service<T> {
         }
     }
 
-    /// If `may_open_window`, will consume a XDG Activation Token.
-    /// This function should only be called once in one event
+    /// Locks the state for a call.
     ///
-    /// An event that has no token waits up to 20 ms for a late one while
-    /// holding the state lock, so other calls that need the state (properties,
-    /// other menu events) can wait that long behind it. The lock is what keeps
-    /// events serialized, which the token bookkeeping relies on.
+    /// With `may_open_window`, the event may take a token that was already
+    /// queued, but it does not wait for one: this is for events the host does
+    /// not provide a token for, such as `Scroll`.
     pub async fn lock_state<F, R>(&self, may_open_window: bool, f: F) -> R
     where
         F: AsyncFnOnce(&mut State<T>) -> R,
     {
         if may_open_window {
+            // captured before waiting for the lock, like `lock_state_wait`
+            let arrived = Instant::now();
             let mut state = self.state.lock().await;
-            self.context.enter(&mut state, f).await
+            self.context.enter(arrived, false, &mut state, f).await
         } else {
             let mut state = self.state.lock().await;
             f(&mut state).await
         }
     }
 
-    /// Like [`Self::lock_state`] with `may_open_window`, but enters the event
-    /// only when `accept` accepts the state under the lock, so an invalid event
-    /// returns `None` without waiting for a token.
+    /// Locks the state for an event that may open a window: it takes a token
+    /// that was queued before it arrived, or waits up to the grace period from
+    /// its arrival for a late one.
+    ///
+    /// The wait runs while holding the state lock, so other calls that need the
+    /// state (properties, other menu events) can wait behind it. The lock is
+    /// what keeps events serialized, which the token bookkeeping relies on.
+    pub async fn lock_state_wait<F, R>(&self, f: F) -> R
+    where
+        F: AsyncFnOnce(&mut State<T>) -> R,
+    {
+        self.lock_state_wait_from(Instant::now(), f).await
+    }
+
+    /// [`Self::lock_state_wait`] with an explicit arrival time; tests use it to
+    /// control what the event considers fresh.
+    pub async fn lock_state_wait_from<F, R>(&self, arrived: Instant, f: F) -> R
+    where
+        F: AsyncFnOnce(&mut State<T>) -> R,
+    {
+        let mut state = self.state.lock().await;
+        self.context.enter(arrived, true, &mut state, f).await
+    }
+
+    /// Like [`Self::lock_state_wait`], but enters the event only when `accept`
+    /// accepts the state under the lock, so an invalid event returns `None`
+    /// without waiting for a token.
     pub async fn lock_state_if<A, F, R>(&self, accept: A, f: F) -> Option<R>
     where
         A: FnOnce(&State<T>) -> bool,
         F: AsyncFnOnce(&mut State<T>) -> R,
     {
+        let arrived = Instant::now();
         let mut state = self.state.lock().await;
         if !accept(&state) {
             return None;
         }
-        Some(self.context.enter(&mut state, f).await)
+        Some(self.context.enter(arrived, true, &mut state, f).await)
     }
 }
 

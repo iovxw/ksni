@@ -74,6 +74,9 @@ struct Tokens {
     current: Option<TokenState>,
     /// Tokens that arrived while no event could use them, oldest first.
     pending: VecDeque<(Instant, String)>,
+    /// Tokens discarded because they were too old; only used by tests.
+    #[cfg(test)]
+    expired: Vec<String>,
 }
 
 impl Tokens {
@@ -83,10 +86,16 @@ impl Tokens {
             if timestamp.elapsed() <= TOKEN_MAX_AGE {
                 return Some((timestamp, token));
             }
+            #[cfg(test)]
+            self.expired.push(token);
         }
         None
     }
 }
+
+/// Called once when an event has registered its token listener; test-only.
+#[cfg(test)]
+type ListenHook = Box<dyn Fn() + Send>;
 
 /// Shared state between zbus interfaces
 #[derive(Clone)]
@@ -94,6 +103,9 @@ pub struct Context {
     tokens: Arc<Mutex<Tokens>>,
     /// Notified when a token is attached to the event that is waiting for one.
     token_attached: Arc<Event>,
+    /// Called once when an event has registered its token listener; test-only.
+    #[cfg(test)]
+    listen_hook: Arc<Mutex<Option<ListenHook>>>,
 }
 
 impl Context {
@@ -102,8 +114,12 @@ impl Context {
             tokens: Arc::new(Mutex::new(Tokens {
                 current: None,
                 pending: VecDeque::new(),
+                #[cfg(test)]
+                expired: Vec::new(),
             })),
             token_attached: Arc::new(Event::new()),
+            #[cfg(test)]
+            listen_hook: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -180,6 +196,10 @@ impl Context {
         let deadline = start + TOKEN_GRACE_PERIOD;
         loop {
             let attached = self.token_attached.listen();
+            #[cfg(test)]
+            if let Some(hook) = self.listen_hook.lock().unwrap().take() {
+                hook();
+            }
             if matches!(
                 self.tokens.lock().unwrap().current.as_ref(),
                 Some(TokenState::Ready(_))
@@ -188,16 +208,55 @@ impl Context {
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return;
+                break;
             }
             let timer = crate::compat::sleep(remaining);
             futures_util::pin_mut!(attached, timer);
             match select(attached, timer).await {
                 // the token arrived; read it again
                 Either::Left(_) => continue,
-                // the grace period passed, run the event without a token
-                Either::Right(_) => return,
+                // the grace period passed (or the timer thread failed)
+                Either::Right(_) => break,
             }
+        }
+        // Stop accepting a token for this event: a provider that has not
+        // published yet must queue its token for the next event, not attach it
+        // to an event whose callback is about to read no token. A token that
+        // already reached `Ready` stays.
+        let mut tokens = self.tokens.lock().unwrap();
+        if matches!(
+            tokens.current.as_ref(),
+            Some(TokenState::Waiting(waiting_start)) if *waiting_start == start
+        ) {
+            tokens.current = None;
+        }
+    }
+
+    /// Stores a token the host sent: attaches it to the event that is waiting
+    /// for one, or queues it for the next event.
+    fn store_token(&self, token_timestamp: Instant, token: String) {
+        let attached = {
+            let mut tokens = self.tokens.lock().unwrap();
+            let within_grace = match tokens.current.as_ref() {
+                Some(TokenState::Waiting(start)) => {
+                    token_timestamp.saturating_duration_since(*start) < TOKEN_GRACE_PERIOD
+                }
+                _ => false,
+            };
+            if within_grace {
+                tokens.current = Some(TokenState::Ready(token));
+                true
+            } else {
+                // No event is running, the event already has a token, this one
+                // is too late, or the event stopped waiting: it belongs to the
+                // next event.
+                tokens.pending.push_back((token_timestamp, token));
+                false
+            }
+        };
+        if attached {
+            // wake the event waiting for the token, after releasing the mutex
+            self.token_attached.notify(1);
         }
     }
 
@@ -383,29 +442,7 @@ define_members!($, common_members, {
     }
 
     async fn provide_xdg_activation_token(&self, token: String) -> zbus::fdo::Result<()> {
-        let token_timestamp = Instant::now();
-        let attached = {
-            let mut tokens = self.0.context.tokens.lock().unwrap();
-            let within_grace = match tokens.current.as_ref() {
-                Some(TokenState::Waiting(start)) => {
-                    token_timestamp.saturating_duration_since(*start) < TOKEN_GRACE_PERIOD
-                }
-                _ => false,
-            };
-            if within_grace {
-                tokens.current = Some(TokenState::Ready(token));
-                true
-            } else {
-                // No event is running, the event already has a token, or this
-                // one is too late: it belongs to the next event.
-                tokens.pending.push_back((token_timestamp, token));
-                false
-            }
-        };
-        if attached {
-            // wake the event waiting for the token, after releasing the mutex
-            self.0.context.token_attached.notify(1);
-        }
+        self.0.context.store_token(Instant::now(), token);
         Ok(())
     }
 
@@ -860,15 +897,30 @@ impl<T: Tray> DbusMenu<T> {
             .0;
         let mut not_found_ids = Vec::with_capacity(events_len);
         for (id, event_id, data, timestamp) in events {
-            if !self
-                .0
-                .lock_state(event_id == "clicked", async |state| {
-                    state
-                        .event(conn, id == last_id, id, &event_id, data, timestamp)
-                        .await
-                })
-                .await?
-            {
+            let found = if event_id == "clicked" {
+                self.0
+                    .lock_state_if(
+                        |state| state.has_item(id),
+                        async |state| {
+                            state
+                                .event(conn, id == last_id, id, &event_id, data, timestamp)
+                                .await
+                        },
+                    )
+                    .await
+                    // An obsolete id is reported as not found without entering
+                    // the event, so a batch of them does not wait for a token.
+                    .unwrap_or(Ok(false))?
+            } else {
+                self.0
+                    .lock_state(false, async |state| {
+                        state
+                            .event(conn, id == last_id, id, &event_id, data, timestamp)
+                            .await
+                    })
+                    .await?
+            };
+            if !found {
                 not_found_ids.push(id);
             }
         }
@@ -1290,12 +1342,21 @@ mod tests {
         let ctx = service.context.clone();
         let mut state = service.state.lock().await;
 
+        // deliver the token once the event registered its listener, so this
+        // does not depend on a sleep lining up with the wait
+        let (waiting_tx, waiting_rx) = std::sync::mpsc::channel();
+        *ctx.listen_hook.lock().unwrap() = Some(Box::new(move || {
+            let _ = waiting_tx.send(());
+        }));
+
         let (observed, ()) = futures_util::join!(
             ctx.enter(&mut state, async |_state| {
                 crate::current_xdg_activation_token()
             }),
             async {
-                crate::compat::sleep(Duration::from_millis(5)).await;
+                waiting_rx
+                    .recv()
+                    .expect("the event should start waiting for a token");
                 sni.provide_xdg_activation_token("late".into())
                     .await
                     .unwrap();
@@ -1305,6 +1366,38 @@ mod tests {
         assert_eq!(observed.as_deref(), Some("late"));
         // consumed by the running event, so nothing is queued for the next one
         assert!(ctx.tokens.lock().unwrap().pending.is_empty());
+    }
+
+    /// A token whose send predates the deadline but which is only published
+    /// after the event timed out must not attach to it: the callback already
+    /// read no token, so it goes to the next event.
+    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
+    async fn token_published_after_timeout_is_queued_for_next_event() {
+        let service = service();
+        let ctx = service.context.clone();
+        let mut state = service.state.lock().await;
+
+        // the event timed out a moment ago
+        let start = Instant::now() - Duration::from_millis(25);
+        ctx.tokens.lock().unwrap().current = Some(TokenState::Waiting(start));
+
+        let seen = ctx
+            .run_event(Some(start), &mut state, async |_state| {
+                let seen = crate::current_xdg_activation_token();
+                // a provider that took its timestamp inside the grace period,
+                // but only publishes now, after the callback read the token
+                ctx.store_token(start + Duration::from_millis(1), "late".into());
+                seen
+            })
+            .await;
+
+        assert_eq!(seen, None);
+        drop(state);
+        let next = service
+            .lock_state(true, async |_state| crate::current_xdg_activation_token())
+            .await;
+        assert_eq!(next.as_deref(), Some("late"));
     }
 
     /// A provider that decides at the same time as the event starts: the token
@@ -1509,6 +1602,35 @@ mod tests {
         );
     }
 
+    /// If the timer thread can not be spawned, the event must still run
+    /// instead of panicking and skipping its callback.
+    #[cfg(feature = "tokio")]
+    #[test]
+    fn token_wait_runs_the_event_when_the_timer_thread_fails() {
+        crate::compat::fail_next_timer_spawn();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .expect("a tokio runtime should build");
+        let (seen, elapsed) = runtime.block_on(async {
+            let service = service();
+            let ctx = service.context.clone();
+            let mut state = service.state.lock().await;
+            let start = Instant::now();
+            let seen = ctx
+                .enter(&mut state, async |_state| {
+                    crate::current_xdg_activation_token()
+                })
+                .await;
+            (seen, start.elapsed())
+        });
+        assert_eq!(seen, None);
+        assert!(
+            elapsed < Duration::from_millis(10),
+            "the event should run without waiting: {elapsed:?}"
+        );
+    }
+
     /// Many events and providers running at once must consume every token
     /// exactly once, whether it is taken from the queue or attached.
     #[cfg(feature = "tokio")]
@@ -1555,14 +1677,20 @@ mod tests {
             }
         }
 
-        consumed.extend(
-            ctx.tokens
-                .lock()
-                .unwrap()
-                .pending
-                .iter()
-                .map(|(_, token)| token.clone()),
+        // Tokens that the drain could not use are either too old (a side
+        // effect of a slow test task, covered by the tests that advance age on
+        // purpose) or still queued. Neither is lost.
+        let mut tokens = ctx.tokens.lock().unwrap();
+        let expired = std::mem::take(&mut tokens.expired);
+        let pending = std::mem::take(&mut tokens.pending);
+        drop(tokens);
+        for (_, token) in pending {
+            assert!(consumed.insert(token), "a token was consumed twice");
+        }
+        assert!(
+            expired.iter().all(|token| !consumed.contains(token)),
+            "an expired token was consumed"
         );
-        assert_eq!(consumed.len(), 100, "some tokens were lost");
+        assert_eq!(consumed.len() + expired.len(), 100, "some tokens were lost");
     }
 }

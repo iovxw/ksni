@@ -11,9 +11,10 @@ use crate::common::{
     snapshot_events, sni_property_and_method_assertions, sni_proxy, spawn_filtered_signal_waiter,
     spawn_signal_waiter, watcher_proxy, xdg_activation_token_after_event_assertions,
     xdg_activation_token_assertions, xdg_activation_token_group_assertions,
-    xdg_activation_token_immediate_assertions, xdg_activation_token_late_assertions, LayoutTuple,
-    MockWatcher, RegisterItemError, TestTray, WatcherState, DEFAULT_TIMEOUT, MENU_INTERFACE,
-    MENU_PATH, PROPERTIES_INTERFACE, SNI_INTERFACE, SNI_PATH, WATCHER_NAME, WATCHER_PATH,
+    xdg_activation_token_late_assertions, xdg_activation_token_obsolete_ids_assertions,
+    LayoutTuple, MockWatcher, RegisterItemError, TestTray, WatcherState, DEFAULT_TIMEOUT,
+    MENU_INTERFACE, MENU_PATH, PROPERTIES_INTERFACE, SNI_INTERFACE, SNI_PATH, WATCHER_NAME,
+    WATCHER_PATH,
 };
 
 #[cfg(all(feature = "tokio", not(feature = "zruntime")))]
@@ -516,10 +517,10 @@ pub async fn xdg_activation_token_late() {
     close_watcher(watcher).await;
 }
 
-/// The token is sent as soon as `Activate` is on the wire, so it can reach the
-/// tray before the event stores its waiting marker. See
-/// `xdg_activation_token_immediate_assertions` in `tests/common`.
-pub async fn xdg_activation_token_immediate() {
+/// Obsolete ids in an `EventGroup` are rejected without waiting for a token,
+/// and do not take the token of a valid click in the same group. See
+/// `xdg_activation_token_obsolete_ids_assertions` in `tests/common`.
+pub async fn xdg_activation_token_obsolete_ids() {
     use ksni::TrayMethods as _;
 
     let watcher = start_watcher(true, None).await;
@@ -530,7 +531,7 @@ pub async fn xdg_activation_token_immediate() {
     let events_for_assertions = events.clone();
     with_blocking(move || {
         let connection = session_connection();
-        xdg_activation_token_immediate_assertions(
+        xdg_activation_token_obsolete_ids_assertions(
             &connection,
             &service_name_for_assertions,
             &events_for_assertions,
@@ -1413,8 +1414,8 @@ macro_rules! async_protocol_tests {
         }
 
         #[$test_attr]
-        async fn xdg_activation_token_immediate() {
-            async_tests::xdg_activation_token_immediate().await;
+        async fn xdg_activation_token_obsolete_ids() {
+            async_tests::xdg_activation_token_obsolete_ids().await;
         }
 
         #[$test_attr]

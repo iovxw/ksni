@@ -235,6 +235,21 @@ impl<T: Tray> Service<T> {
             f(&mut state).await
         }
     }
+
+    /// Like [`Self::lock_state`] with `may_open_window`, but enters the event
+    /// only when `accept` accepts the state under the lock, so an invalid event
+    /// returns `None` without waiting for a token.
+    pub async fn lock_state_if<A, F, R>(&self, accept: A, f: F) -> Option<R>
+    where
+        A: FnOnce(&State<T>) -> bool,
+        F: AsyncFnOnce(&mut State<T>) -> R,
+    {
+        let mut state = self.state.lock().await;
+        if !accept(&state) {
+            return None;
+        }
+        Some(self.context.enter(&mut state, f).await)
+    }
 }
 
 impl<T: Tray> State<T> {
@@ -546,6 +561,11 @@ impl<T: Tray> State<T> {
             let (item, children) = &self.flattened_menu[index];
             item.to_dbus_map(property_filter, !children.is_empty())
         })
+    }
+
+    /// Whether `id` names a menu item that exists.
+    pub fn has_item(&self, id: i32) -> bool {
+        self.id2index(id).is_some()
     }
 
     /// Return `false` if item not found

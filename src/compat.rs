@@ -8,15 +8,42 @@ compile_error!(r#"Either "tokio" (default) or "zruntime" must be enabled."#);
 /// without `enable_time`, on zruntime, and on any other executor. It is only
 /// used for the bounded wait for a late XDG activation token: at most one thread
 /// per event that may open a window, alive for the remaining grace period.
+///
+/// If the thread can not be spawned, the wait ends at once: the event runs with
+/// the token it already has, if any, instead of failing.
 pub async fn sleep(duration: std::time::Duration) {
     let event = event_listener::Event::new();
     // register before the thread can notify, so the wakeup is not missed
     let listener = event.listen();
-    std::thread::spawn(move || {
-        std::thread::sleep(duration);
-        event.notify(1);
-    });
-    listener.await;
+    if spawn_timer(event, duration).is_ok() {
+        listener.await;
+    }
+}
+
+fn spawn_timer(event: event_listener::Event, duration: std::time::Duration) -> std::io::Result<()> {
+    #[cfg(test)]
+    if TIMER_SPAWN_FAILS.with(|fails| fails.replace(false)) {
+        return Err(std::io::Error::other("test: timer thread spawn failed"));
+    }
+    std::thread::Builder::new()
+        .name("ksni-xdg-activation-token-wait".into())
+        .spawn(move || {
+            std::thread::sleep(duration);
+            event.notify(1);
+        })
+        .map(drop)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Set by `fail_next_timer_spawn`, read by `spawn_timer`.
+    static TIMER_SPAWN_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Makes the next timer thread spawn fail, to test that the event still runs.
+#[cfg(test)]
+pub fn fail_next_timer_spawn() {
+    TIMER_SPAWN_FAILS.with(|fails| fails.set(true));
 }
 
 #[cfg(feature = "tokio")]

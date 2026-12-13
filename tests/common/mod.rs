@@ -986,11 +986,14 @@ pub fn xdg_activation_token_assertions(
 }
 
 /// Sends `Activate` on a second thread and the token on the shared connection
-/// `delay` later, the way a host that does not wait for the reply does.
+/// without waiting for the reply, the way a host that ignores the reply does.
+///
+/// The token is sent as soon as `Activate` is on the wire, so a slow machine
+/// can not push it past the tray's grace period. The deterministic in-window
+/// case is covered by the unit test `event_waits_for_token_sent_while_it_runs`.
 fn activate_with_token_after(
     connection: &Connection,
     service_name: &str,
-    delay: Duration,
     token: &'static str,
     x: i32,
     y: i32,
@@ -1005,12 +1008,11 @@ fn activate_with_token_after(
             sni.call::<_, _, ()>("Activate", &(x, y))
         });
 
-        // Activate has been sent on the shared connection; let the event start,
-        // then send the token the way a host that ignores the reply does.
+        // Activate has been sent on the shared connection; send the token the
+        // way a host that ignores the reply does.
         started_rx
             .recv()
             .expect("Activate should be sent before the token");
-        std::thread::sleep(delay);
         sni_proxy(connection, service_name)
             .call::<_, _, ()>("ProvideXdgActivationToken", &(token,))
             .unwrap();
@@ -1023,28 +1025,21 @@ fn activate_with_token_after(
 }
 
 /// A host that does not wait for the reply before sending the token, like
-/// GNOME's AppIndicator extension, has the token delivered while `Activate` is
-/// still in flight. The event waits for it, so the callback sees it and the
-/// token is not left over for the next event.
+/// GNOME's AppIndicator extension, sends it while `Activate` may still be in
+/// flight. The event that triggered it sees the token, and the token is not
+/// left over for the next event.
 pub fn xdg_activation_token_late_assertions(
     connection: &Connection,
     service_name: &str,
     events: &CallbackProbe,
 ) {
-    activate_with_token_after(
-        connection,
-        service_name,
-        Duration::from_millis(5),
-        "late-activate",
-        61,
-        62,
-    );
+    activate_with_token_after(connection, service_name, "late-activate", 61, 62);
     assert_eq!(
         snapshot_events(events).activation_tokens.last(),
         Some(&Some("late-activate".to_owned()))
     );
 
-    // The running event consumed the token in time, so the next event gets none.
+    // The running event consumed the token, so the next event gets none.
     sni_proxy(connection, service_name)
         .call::<_, _, ()>("Activate", &(63_i32, 64_i32))
         .unwrap();
@@ -1054,34 +1049,57 @@ pub fn xdg_activation_token_late_assertions(
     );
 }
 
-/// The same as the late case, but with the token sent as soon as `Activate` is
-/// on the wire. It can reach the tray before the event stores its waiting
-/// marker, and must still belong to that event.
-pub fn xdg_activation_token_immediate_assertions(
+/// Obsolete ids in an `EventGroup` must be reported as not found without
+/// waiting for a token, so they neither take the token of a valid click in the
+/// same group nor delay it by a grace period each.
+pub fn xdg_activation_token_obsolete_ids_assertions(
     connection: &Connection,
     service_name: &str,
     events: &CallbackProbe,
 ) {
-    activate_with_token_after(
-        connection,
-        service_name,
-        Duration::ZERO,
-        "immediate-activate",
-        65,
-        66,
-    );
-    assert_eq!(
-        snapshot_events(events).activation_tokens.last(),
-        Some(&Some("immediate-activate".to_owned()))
-    );
+    let sni = sni_proxy(connection, service_name);
+    let menu = menu_proxy(connection, service_name);
 
-    // Consumed by the running event, so the next event gets none.
-    sni_proxy(connection, service_name)
-        .call::<_, _, ()>("Activate", &(67_i32, 68_i32))
+    let (_, layout): (u32, LayoutTuple) = menu
+        .call("GetLayout", &(0_i32, -1_i32, Vec::<String>::new()))
         .unwrap();
+    let layout = decode_layout(layout);
+    let standard = find_layout_by_label(&layout, "Open").expect("standard item should exist");
+
+    sni.call::<_, _, ()>("ProvideXdgActivationToken", &("valid-click",))
+        .unwrap();
+
+    let obsolete = 1_000_000_i32;
+    let mut batch: Vec<(i32, String, OwnedVariant, u32)> = (0..20)
+        .map(|i| {
+            (
+                obsolete + i,
+                "clicked".to_string(),
+                OwnedVariant::from(0_u8),
+                0_u32,
+            )
+        })
+        .collect();
+    batch.push((
+        standard.id,
+        "clicked".to_string(),
+        OwnedVariant::from(0_u8),
+        0_u32,
+    ));
+
+    let started = Instant::now();
+    let not_found: Vec<i32> = menu.call("EventGroup", &(batch,)).unwrap();
+    let elapsed = started.elapsed();
+
+    assert_eq!(not_found, (0..20).map(|i| obsolete + i).collect::<Vec<_>>());
     assert_eq!(
-        snapshot_events(events).activation_tokens.last(),
-        Some(&None)
+        snapshot_events(events).menu_click_tokens.last(),
+        Some(&Some("valid-click".to_owned()))
+    );
+    // Without skipping the obsolete ids this group waits about 20 * 20 ms.
+    assert!(
+        elapsed < Duration::from_millis(250),
+        "EventGroup waited {elapsed:?} for obsolete ids"
     );
 }
 

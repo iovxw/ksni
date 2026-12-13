@@ -69,6 +69,14 @@ task_local! {
 /// A token that arrives only after the host received the event's reply is too
 /// late for that event and is queued for the next one.
 ///
+/// A token is attributed to the event that is waiting for it, or to the next
+/// event that may open a window. The protocol carries no event identifier to
+/// correlate a token with the event the host sent it for, so a host that sends
+/// a token for a later event while an earlier one is still within its 20 ms
+/// window can have the token attributed to the earlier event. With sequential
+/// user clicks this can not normally happen, because one click's window ends
+/// before the next click's token is sent.
+///
 /// [XDG activation token]: https://wayland.app/protocols/xdg-activation-v1
 pub fn current_xdg_activation_token() -> Option<String> {
     let ctx = dbus_interface::Context::from_env()?;

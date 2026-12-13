@@ -80,35 +80,46 @@ struct Tokens {
 }
 
 impl Tokens {
-    /// Pops the oldest token that is fresh enough for an event that arrived at
+    /// Takes the oldest token that is fresh enough for an event that arrived at
     /// `arrived`.
     ///
     /// A token is eligible when it was sent no longer than [`TOKEN_MAX_AGE`]
     /// before the event arrived, and no later than the event's grace period
-    /// after it. A token sent after that belongs to a later event, so it stays
-    /// queued (and later tokens, which are even newer, do too).
+    /// after it. Expired tokens are dropped. Tokens sent after the event's
+    /// grace period stay queued for a later event; providers take their
+    /// timestamps before locking, so a too-new token can precede an eligible
+    /// one, and the whole (tiny) queue is scanned instead of stopping at the
+    /// first entry.
     fn take_pending(
         &mut self,
         arrived: Instant,
         grace: Option<Duration>,
     ) -> Option<(Instant, String)> {
-        while let Some((timestamp, token)) = self.pending.pop_front() {
+        let mut oldest_eligible = None;
+        let mut index = 0;
+        while index < self.pending.len() {
+            let timestamp = self.pending[index].0;
             if arrived.saturating_duration_since(timestamp) > TOKEN_MAX_AGE {
-                #[cfg(test)]
-                self.expired.push(token);
+                if let Some((_, token)) = self.pending.remove(index) {
+                    #[cfg(test)]
+                    self.expired.push(token);
+                    #[cfg(not(test))]
+                    let _ = token;
+                }
                 continue;
             }
-            if let Some(grace) = grace {
-                if timestamp.saturating_duration_since(arrived) > grace {
-                    // sent after this event's grace period: leave it, and the
-                    // tokens queued after it, for the next event
-                    self.pending.push_front((timestamp, token));
-                    return None;
+            let too_new =
+                grace.is_some_and(|grace| timestamp.saturating_duration_since(arrived) > grace);
+            if !too_new {
+                let older =
+                    oldest_eligible.is_none_or(|oldest: usize| timestamp < self.pending[oldest].0);
+                if older {
+                    oldest_eligible = Some(index);
                 }
             }
-            return Some((timestamp, token));
+            index += 1;
         }
-        None
+        self.pending.remove(oldest_eligible?)
     }
 }
 
@@ -931,17 +942,29 @@ impl<T: Tray> DbusMenu<T> {
         timestamp: u32,
     ) -> zbus::fdo::Result<()> {
         if event_id == "clicked" {
-            self.0
-                .lock_state_wait(async |state| {
-                    if !state
-                        .event(conn, true, id, &event_id, data, timestamp)
-                        .await?
-                    {
-                        return Err(zbus::fdo::Error::InvalidArgs("id not found".into()));
-                    }
-                    Ok(())
-                })
+            // Validate under the state lock before entering the token path, so
+            // an obsolete id or the root does not wait for a token or take one.
+            match self
+                .0
+                .lock_state_if(
+                    |state| state.has_clickable_item(id),
+                    async |state| {
+                        state
+                            .event(conn, true, id, &event_id, data, timestamp)
+                            .await
+                    },
+                )
                 .await
+            {
+                Some(Ok(true)) => Ok(()),
+                Some(Ok(false)) => Err(zbus::fdo::Error::InvalidArgs("id not found".into())),
+                Some(Err(error)) => Err(error),
+                // rejected before entering the event
+                None if id == 0 => Err(zbus::fdo::Error::InvalidArgs(
+                    "root menu item is not clickable".into(),
+                )),
+                None => Err(zbus::fdo::Error::InvalidArgs("id not found".into())),
+            }
         } else {
             self.0
                 .lock_state(false, async |state| {
@@ -975,7 +998,7 @@ impl<T: Tray> DbusMenu<T> {
             let found = if event_id == "clicked" {
                 self.0
                     .lock_state_if(
-                        |state| state.has_item(id),
+                        |state| state.has_clickable_item(id),
                         async |state| {
                             state
                                 .event(conn, id == last_id, id, &event_id, data, timestamp)
@@ -1341,6 +1364,37 @@ mod tests {
         assert_eq!(ctx.current_event_token(), Some("fresh".to_owned()));
     }
 
+    /// Providers take their timestamps before locking, so a too-new token can
+    /// be queued before an older eligible one; the event still takes the
+    /// eligible one and the too-new token stays queued.
+    #[test]
+    fn take_pending_scans_past_too_new_token() {
+        let ctx = Context::new();
+        let arrived = Instant::now();
+        {
+            let mut tokens = ctx.tokens.lock().unwrap();
+            // queued first, but sent after this event's grace period
+            tokens
+                .pending
+                .push_back((arrived + Duration::from_millis(25), "too-new".into()));
+            tokens
+                .pending
+                .push_back((arrived - Duration::from_millis(1), "eligible".into()));
+        }
+
+        assert_eq!(ctx.begin_event(arrived, true), None);
+        assert_eq!(ctx.current_event_token().as_deref(), Some("eligible"));
+
+        ctx.tokens.lock().unwrap().current = None;
+        let mut tokens = ctx.tokens.lock().unwrap();
+        let (_, token) = tokens
+            .pending
+            .pop_front()
+            .expect("the too-new token should stay queued");
+        assert_eq!(token, "too-new");
+        assert!(tokens.pending.is_empty());
+    }
+
     /// A token sent before any event is delivered to the next event, and is not
     /// visible anymore once that event finished.
     #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
@@ -1499,16 +1553,19 @@ mod tests {
     #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn token_fresh_at_arrival_survives_lock_contention() {
         let service = service();
-        let sni = StatusNotifierItem::new(service.clone());
+        let ctx = service.context.clone();
         let state = service.state.lock().await;
 
-        sni.provide_xdg_activation_token("fresh".into())
-            .await
-            .unwrap();
+        // fresh when the event arrived, older than TOKEN_MAX_AGE by the time
+        // the state lock is acquired
+        let arrived = Instant::now();
+        ctx.store_token(arrived - Duration::from_millis(1), "fresh".into());
 
         let event_service = service.clone();
         let (seen, ()) = futures_util::join!(
-            event_service.lock_state_wait(async |_state| { crate::current_xdg_activation_token() }),
+            event_service.lock_state_wait_from(arrived, async |_state| {
+                crate::current_xdg_activation_token()
+            }),
             async {
                 crate::compat::sleep(Duration::from_millis(150)).await;
                 drop(state);
@@ -1587,6 +1644,48 @@ mod tests {
         assert_eq!(seen.as_deref(), Some("after-scroll"));
     }
 
+    /// Obsolete ids and the root are rejected under the state lock before the
+    /// token path: they neither wait for a token nor take a queued one, so a
+    /// following valid click gets it.
+    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
+    async fn invalid_clicks_do_not_wait_or_take_a_token() {
+        let service = service();
+        let sni = StatusNotifierItem::new(service.clone());
+        let ctx = service.context.clone();
+
+        sni.provide_xdg_activation_token("keep".into())
+            .await
+            .unwrap();
+
+        let (waited_tx, waited_rx) = std::sync::mpsc::channel();
+        *ctx.listen_hook.lock().unwrap() = Some(Box::new(move || {
+            let _ = waited_tx.send(());
+        }));
+
+        // the predicate `Event` and `EventGroup` use for clicked entries
+        for id in [1_000_000_i32, 0] {
+            let entered = service
+                .lock_state_if(|state| state.has_clickable_item(id), async |_state| ())
+                .await;
+            assert!(entered.is_none(), "id {id} should be rejected");
+        }
+        assert!(
+            waited_rx.try_recv().is_err(),
+            "invalid clicks must not wait for a token"
+        );
+        assert_eq!(
+            ctx.tokens.lock().unwrap().pending.len(),
+            1,
+            "invalid clicks must not take the queued token"
+        );
+
+        let seen = service
+            .lock_state_wait(async |_state| crate::current_xdg_activation_token())
+            .await;
+        assert_eq!(seen.as_deref(), Some("keep"));
+    }
+
     /// A token whose send predates the deadline but which is only published
     /// after the event timed out must not attach to it: the callback already
     /// read no token, so it goes to the next event.
@@ -1627,15 +1726,13 @@ mod tests {
     async fn token_sent_while_event_starts_is_used_by_it() {
         // provider first: the event takes the token from the queue
         let service1 = service();
-        let sni = StatusNotifierItem::new(service1.clone());
         let ctx = service1.context.clone();
         let mut state = service1.state.lock().await;
 
-        sni.provide_xdg_activation_token("queued-first".into())
-            .await
-            .unwrap();
+        let arrived = Instant::now();
+        ctx.store_token(arrived - Duration::from_millis(1), "queued-first".into());
         let observed = ctx
-            .enter(Instant::now(), true, &mut state, async |_state| {
+            .enter(arrived, true, &mut state, async |_state| {
                 crate::current_xdg_activation_token()
             })
             .await;
@@ -1644,16 +1741,14 @@ mod tests {
 
         // event first: it publishes the wait, then the token attaches to it
         let service2 = service();
-        let sni = StatusNotifierItem::new(service2.clone());
         let ctx = service2.context.clone();
         let mut state = service2.state.lock().await;
 
+        let arrived = Instant::now();
         let waiting = ctx
-            .begin_event(Instant::now(), true)
+            .begin_event(arrived, true)
             .expect("the event should wait for a token");
-        sni.provide_xdg_activation_token("attached".into())
-            .await
-            .unwrap();
+        ctx.store_token(arrived + Duration::from_millis(1), "attached".into());
         assert_eq!(ctx.current_event_token().as_deref(), Some("attached"));
         let observed = ctx
             .run_event(Some(waiting), &mut state, async |_state| {
@@ -1712,12 +1807,11 @@ mod tests {
         let ctx = service2.context.clone();
         let mut state = service2.state.lock().await;
 
+        let arrived = Instant::now();
         let waiting = ctx
-            .begin_event(Instant::now(), true)
+            .begin_event(arrived, true)
             .expect("the event should wait for a token");
-        sni.provide_xdg_activation_token("attached".into())
-            .await
-            .unwrap();
+        ctx.store_token(arrived + Duration::from_millis(1), "attached".into());
         assert_eq!(ctx.current_event_token().as_deref(), Some("attached"));
 
         let sent_at = Instant::now();

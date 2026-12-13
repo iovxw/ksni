@@ -594,6 +594,13 @@ impl<T: Tray> State<T> {
         self.id2index(id).is_some()
     }
 
+    /// Whether `id` names a menu item a click can be delivered to.
+    ///
+    /// The root item (id 0) is never clickable.
+    pub fn has_clickable_item(&self, id: i32) -> bool {
+        id != 0 && self.has_item(id)
+    }
+
     /// Return `false` if item not found
     pub async fn event(
         &mut self,

@@ -988,9 +988,10 @@ pub fn xdg_activation_token_assertions(
 /// Sends `Activate` on a second thread and the token on the shared connection
 /// without waiting for the reply, the way a host that ignores the reply does.
 ///
-/// The token is sent as soon as `Activate` is on the wire, so a slow machine
-/// can not push it past the tray's grace period. The deterministic in-window
-/// case is covered by the unit test `event_waits_for_token_sent_while_it_runs`.
+/// The token is sent as soon as the `Activate` call has been issued; the smoke
+/// test only requires both events to run and the token to be delivered at most
+/// once, not any particular order. The deterministic in-window case is covered
+/// by the unit test `event_waits_for_token_sent_while_it_runs`.
 fn activate_with_token_after(
     connection: &Connection,
     service_name: &str,
@@ -1002,17 +1003,19 @@ fn activate_with_token_after(
     std::thread::scope(|scope| {
         let activate = scope.spawn(|| {
             let sni = sni_proxy(connection, service_name);
+            // signals before the call, only so the token is sent after the
+            // Activate call has been issued
             started_tx
                 .send(())
                 .expect("the test should still be waiting for Activate");
             sni.call::<_, _, ()>("Activate", &(x, y))
         });
 
-        // Activate has been sent on the shared connection; send the token the
-        // way a host that ignores the reply does.
+        // send the token the way a host that ignores the reply does; it may
+        // reach the tray before, during or after the event above
         started_rx
             .recv()
-            .expect("Activate should be sent before the token");
+            .expect("Activate should be issued before the token");
         sni_proxy(connection, service_name)
             .call::<_, _, ()>("ProvideXdgActivationToken", &(token,))
             .unwrap();

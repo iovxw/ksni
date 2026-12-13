@@ -15,7 +15,11 @@
   reply (e.g. GNOME's AppIndicator extension) still hand it to
   `current_xdg_activation_token`. The wait is woken by a short-lived thread, so it
   does not need the async runtime to have a timer (a tokio runtime built without
-  `enable_time` works).
+  `enable_time` works). A token is attributed to the event that is waiting for it,
+  or to the next event that may open a window; the protocol carries no event
+  identifier, so a token sent for a later event while an earlier one is still
+  within its 20 ms window can go to the earlier event (sequential clicks can not
+  normally overlap).
 
 # 0.3.8 (2026-11-25)
 

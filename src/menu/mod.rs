@@ -1344,26 +1344,8 @@ pub(crate) fn menu_flatten<T: 'static>(
                 }
                 MenuItem::SubMenu(mut item) => {
                     let submenu = std::mem::replace(&mut item.submenu, Default::default());
-                    let mut item: RawMenuItem<T> = item.into();
-
-                    // Workaround: KDE/LXQt DBusMenu clients force-refresh empty submenus on
-                    // aboutToShow, then ignore that id's next LayoutUpdated; an empty submenu that
-                    // later gains children would miss the update. Expose empty submenus as plain
-                    // items, and flip is_submenu so diff treats empty<->non-empty as a different
-                    // item (new id), avoiding the ignored-LayoutUpdated trap.
-                    //
-                    // Qt (KDE libdbusmenuqt, plasma-workspace, 3d0a9cd462):
-                    // https://github.com/KDE/plasma-workspace/blob/d9474e5465375df34712b3f918d3bbebf3532c81/libdbusmenuqt/dbusmenuimporter.cpp#L506-L507
-                    // https://github.com/KDE/plasma-workspace/blob/d9474e5465375df34712b3f918d3bbebf3532c81/libdbusmenuqt/dbusmenuimporter.cpp#L301-L303
-                    // LXQt (libdbusmenu-lxqt, 5b48813 / afeeb1c):
-                    // https://github.com/lxqt/libdbusmenu-lxqt/blob/b6e9ce7cfdf869d9b5554fbec94c32b65630e8cd/src/dbusmenuimporter.cpp#L701-L707
-                    // https://github.com/lxqt/libdbusmenu-lxqt/blob/b6e9ce7cfdf869d9b5554fbec94c32b65630e8cd/src/dbusmenuimporter.cpp#L432-L434
-                    if submenu.is_empty() {
-                        item.is_submenu = false;
-                    }
-
                     let index = result.len();
-                    result.push((item, Vec::with_capacity(submenu.len())));
+                    result.push((item.into(), Vec::with_capacity(submenu.len())));
                     result[parent_index].1.push(index);
                     if !submenu.is_empty() {
                         stack.push((current_submenu, parent_index));
@@ -1488,40 +1470,10 @@ mod test {
             desc(&sub.to_dbus_map(&PropertyFilter::default())).as_deref(),
             Some("More")
         );
-
-        // An empty submenu is exposed as a plain item (workaround for Qt/LXQt empty-submenu
-        // LayoutUpdated handling). A non-empty submenu keeps children-display="submenu".
-        let flat_empty = menu_flatten::<()>(vec![SubMenu {
-            label: "empty".into(),
-            ..Default::default()
-        }
-        .into()]);
-        let empty_sub = &flat_empty[1].0;
-        assert!(!empty_sub
+        // An empty submenu still advertises itself as a submenu.
+        assert!(sub
             .to_dbus_map(&PropertyFilter::default())
             .contains_key(&MenuProperty::ChildrenDisplay));
-        assert!(flat_empty[1].1.is_empty());
-
-        let flat_filled = menu_flatten::<()>(vec![SubMenu {
-            label: "filled".into(),
-            submenu: vec![StandardItem {
-                label: "child".into(),
-                ..Default::default()
-            }
-            .into()],
-            ..Default::default()
-        }
-        .into()]);
-        let filled_sub = &flat_filled[1].0;
-        assert_eq!(
-            filled_sub
-                .to_dbus_map(&PropertyFilter::default())
-                .get(&MenuProperty::ChildrenDisplay)
-                .map(|v| String::try_from(v.try_clone().unwrap()).unwrap())
-                .as_deref(),
-            Some("submenu")
-        );
-        assert_eq!(flat_filled[1].1, vec![2]);
     }
 
     #[test]

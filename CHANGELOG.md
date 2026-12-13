@@ -13,7 +13,9 @@
   is attached to that event: an event that may open a window waits up to 20 ms for
   the token before running its callback, so hosts that do not wait for the event's
   reply (e.g. GNOME's AppIndicator extension) still hand it to
-  `current_xdg_activation_token`
+  `current_xdg_activation_token`. The wait is woken by a short-lived thread, so it
+  does not need the async runtime to have a timer (a tokio runtime built without
+  `enable_time` works).
 
 # 0.3.8 (2026-11-25)
 

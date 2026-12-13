@@ -1,6 +1,24 @@
 #[cfg(all(not(feature = "zruntime"), not(feature = "tokio")))]
 compile_error!(r#"Either "tokio" (default) or "zruntime" must be enabled."#);
 
+/// Waits for `duration` without needing the caller's async runtime to provide a
+/// timer.
+///
+/// A short-lived thread wakes the task, so this works on a tokio runtime built
+/// without `enable_time`, on zruntime, and on any other executor. It is only
+/// used for the bounded wait for a late XDG activation token: at most one thread
+/// per event that may open a window, alive for the remaining grace period.
+pub async fn sleep(duration: std::time::Duration) {
+    let event = event_listener::Event::new();
+    // register before the thread can notify, so the wakeup is not missed
+    let listener = event.listen();
+    std::thread::spawn(move || {
+        std::thread::sleep(duration);
+        event.notify(1);
+    });
+    listener.await;
+}
+
 #[cfg(feature = "tokio")]
 mod tokio {
     use std::future::Future;
@@ -12,10 +30,6 @@ mod tokio {
     pub use tokio::sync::MutexGuard;
     #[cfg(not(feature = "zruntime"))]
     pub use tokio::task_local;
-
-    pub async fn sleep(duration: std::time::Duration) {
-        tokio::time::sleep(duration).await;
-    }
 
     // remove the return value to compat with zruntime
     pub fn spawn<F>(future: F)
@@ -61,18 +75,6 @@ mod zrt {
     pub use zruntime::lock::Mutex;
     #[cfg(feature = "tokio")]
     pub use zruntime::lock::MutexGuard;
-
-    pub async fn sleep(duration: std::time::Duration) {
-        // `SharedRuntime::current` is the runtime driving the current task, or the
-        // process-wide one, whose helper thread fires the timer. Both are found from
-        // a zbus connection's executor and from a test's `zruntime::block_on`.
-        match zruntime::SharedRuntime::current() {
-            Ok(runtime) => runtime.sleep(duration).await,
-            // Only fails when a new process-wide runtime cannot be created. Falling back
-            // to blocking keeps the wait bounded instead of skipping it.
-            Err(_) => std::thread::sleep(duration),
-        }
-    }
 
     pub fn spawn<F>(future: F)
     where
@@ -153,14 +155,6 @@ mod both {
 
     fn tokio_running() -> bool {
         tokio::runtime::Handle::try_current().is_ok()
-    }
-
-    pub async fn sleep(duration: std::time::Duration) {
-        if tokio_running() {
-            super::tokio::sleep(duration).await;
-        } else {
-            super::zrt::sleep(duration).await;
-        }
     }
 
     pub fn spawn<F>(future: F)

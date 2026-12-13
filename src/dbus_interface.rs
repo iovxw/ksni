@@ -1481,6 +1481,34 @@ mod tests {
         assert!(tokens.pending.is_empty());
     }
 
+    /// A token-less event must not need the caller's tokio runtime to have a
+    /// time driver: the wait is woken by a short-lived thread.
+    #[cfg(feature = "tokio")]
+    #[test]
+    fn token_wait_does_not_need_a_tokio_time_driver() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .expect("a tokio runtime without the time driver should build");
+        let elapsed = runtime.block_on(async {
+            let service = service();
+            let ctx = service.context.clone();
+            let mut state = service.state.lock().await;
+            let start = Instant::now();
+            let seen = ctx
+                .enter(&mut state, async |_state| {
+                    crate::current_xdg_activation_token()
+                })
+                .await;
+            assert_eq!(seen, None);
+            start.elapsed()
+        });
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "the token wait took {elapsed:?}"
+        );
+    }
+
     /// Many events and providers running at once must consume every token
     /// exactly once, whether it is taken from the queue or attached.
     #[cfg(feature = "tokio")]

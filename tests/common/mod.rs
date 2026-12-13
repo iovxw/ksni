@@ -1026,17 +1026,20 @@ fn activate_with_token_after(
 
 /// A host that does not wait for the reply before sending the token, like
 /// GNOME's AppIndicator extension, sends it while `Activate` may still be in
-/// flight. The token reaches one of the two events that follow and is never
-/// lost.
+/// flight. Both following activations run, and the token is delivered at most
+/// once.
 ///
-/// This is protocol coverage only: the token may arrive before the event, while
-/// it waits, or after its grace period, depending on scheduling. The exact
-/// in-window timing is proven by `event_waits_for_token_sent_while_it_runs`.
+/// This is a protocol smoke test: whether the token arrives before the event,
+/// while it waits, or too late and expires, depends on scheduling. The exact
+/// in-window and exactly-once assertions are in the unit tests
+/// (`event_waits_for_token_sent_while_it_runs` and
+/// `token_published_after_timeout_is_queued_for_next_event`).
 pub fn xdg_activation_token_late_assertions(
     connection: &Connection,
     service_name: &str,
     events: &CallbackProbe,
 ) {
+    let before = snapshot_events(events).activation_tokens.len();
     activate_with_token_after(connection, service_name, "late-activate", 61, 62);
 
     // The token is either attached to the event above or queued for this one.
@@ -1045,18 +1048,14 @@ pub fn xdg_activation_token_late_assertions(
         .unwrap();
 
     let tokens = snapshot_events(events).activation_tokens;
-    let tail = &tokens[tokens.len().saturating_sub(2)..];
-    assert_eq!(
+    assert_eq!(tokens.len(), before + 2, "both activations should have run");
+    let tail = &tokens[tokens.len() - 2..];
+    assert!(
         tail.iter()
             .filter(|token| token.as_deref() == Some("late-activate"))
-            .count(),
-        1,
-        "the token should reach exactly one event: {tail:?}"
-    );
-    assert_eq!(
-        tail.iter().filter(|token| token.is_none()).count(),
-        1,
-        "the other event should get none: {tail:?}"
+            .count()
+            <= 1,
+        "the token should not be delivered twice: {tail:?}"
     );
 }
 

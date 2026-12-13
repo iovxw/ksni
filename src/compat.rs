@@ -41,13 +41,13 @@ std::thread_local! {
 }
 
 /// Makes the next timer thread spawn fail, to test that the event still runs.
-#[cfg(test)]
+#[cfg(all(test, feature = "tokio"))]
 pub fn fail_next_timer_spawn() {
     TIMER_SPAWN_FAILS.with(|fails| fails.set(true));
 }
 
 /// Whether a `fail_next_timer_spawn` was not consumed by `spawn_timer` yet.
-#[cfg(test)]
+#[cfg(all(test, feature = "tokio"))]
 pub fn timer_spawn_failure_pending() -> bool {
     TIMER_SPAWN_FAILS.with(|fails| fails.get())
 }

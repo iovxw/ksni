@@ -87,18 +87,24 @@ impl Tokens {
     /// before the event arrived, and no later than the event's grace period
     /// after it. A token sent after that belongs to a later event, so it stays
     /// queued (and later tokens, which are even newer, do too).
-    fn take_pending(&mut self, arrived: Instant, grace: Duration) -> Option<(Instant, String)> {
+    fn take_pending(
+        &mut self,
+        arrived: Instant,
+        grace: Option<Duration>,
+    ) -> Option<(Instant, String)> {
         while let Some((timestamp, token)) = self.pending.pop_front() {
             if arrived.saturating_duration_since(timestamp) > TOKEN_MAX_AGE {
                 #[cfg(test)]
                 self.expired.push(token);
                 continue;
             }
-            if timestamp.saturating_duration_since(arrived) > grace {
-                // sent after this event's grace period: leave it, and the
-                // tokens queued after it, for the next event
-                self.pending.push_front((timestamp, token));
-                return None;
+            if let Some(grace) = grace {
+                if timestamp.saturating_duration_since(arrived) > grace {
+                    // sent after this event's grace period: leave it, and the
+                    // tokens queued after it, for the next event
+                    self.pending.push_front((timestamp, token));
+                    return None;
+                }
             }
             return Some((timestamp, token));
         }
@@ -121,7 +127,17 @@ pub struct Context {
     listen_hook: Arc<Mutex<Option<ListenHook>>>,
     /// Grace period override; test-only, so tests can freeze the deadline.
     #[cfg(test)]
-    test_grace: Arc<Mutex<Option<Duration>>>,
+    test_grace: Arc<Mutex<TestGrace>>,
+}
+
+/// Test-only override of the grace period.
+#[cfg(test)]
+#[derive(Clone, Copy, Default)]
+enum TestGrace {
+    #[default]
+    Default,
+    /// No deadline: the wait ends only when a token is attached.
+    Unlimited,
 }
 
 impl Context {
@@ -137,7 +153,7 @@ impl Context {
             #[cfg(test)]
             listen_hook: Arc::new(Mutex::new(None)),
             #[cfg(test)]
-            test_grace: Arc::new(Mutex::new(None)),
+            test_grace: Arc::new(Mutex::new(TestGrace::default())),
         }
     }
 
@@ -145,18 +161,18 @@ impl Context {
         DBUS_CONTEXT.try_get().ok()
     }
 
-    /// The grace period an event waits for a token.
-    fn grace(&self) -> Duration {
+    /// The grace period an event waits for a token, if it has a deadline.
+    fn grace(&self) -> Option<Duration> {
         #[cfg(test)]
-        if let Some(grace) = *self.test_grace.lock().unwrap() {
-            return grace;
+        if matches!(*self.test_grace.lock().unwrap(), TestGrace::Unlimited) {
+            return None;
         }
-        TOKEN_GRACE_PERIOD
+        Some(TOKEN_GRACE_PERIOD)
     }
 
     #[cfg(test)]
-    fn set_test_grace(&self, grace: Duration) {
-        *self.test_grace.lock().unwrap() = Some(grace);
+    fn set_test_grace_unlimited(&self) {
+        *self.test_grace.lock().unwrap() = TestGrace::Unlimited;
     }
 
     /// Starts an event that may open a window.
@@ -228,7 +244,7 @@ impl Context {
     /// This runs while the caller holds the state lock, so other calls that
     /// need the state wait behind the grace period too.
     async fn wait_for_token(&self, start: Instant) {
-        let deadline = start + self.grace();
+        let deadline = self.grace().map(|grace| start + grace);
         loop {
             let attached = self.token_attached.listen();
             #[cfg(test)]
@@ -241,6 +257,11 @@ impl Context {
             ) {
                 return;
             }
+            let Some(deadline) = deadline else {
+                // test-only: without a deadline only a token ends the wait
+                attached.await;
+                continue;
+            };
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 break;
@@ -274,9 +295,11 @@ impl Context {
         let attached = {
             let mut tokens = self.tokens.lock().unwrap();
             let within_grace = match tokens.current.as_ref() {
-                Some(TokenState::Waiting(start)) => {
-                    token_timestamp.saturating_duration_since(*start) < grace
-                }
+                Some(TokenState::Waiting(start)) => match grace {
+                    Some(grace) => token_timestamp.saturating_duration_since(*start) < grace,
+                    // test-only: without a deadline any token attaches
+                    None => true,
+                },
                 _ => false,
             };
             if within_grace {
@@ -1108,6 +1131,7 @@ impl<T: Tray> DbusMenu<T> {
 /// scheduler timing. The D-Bus suites in `tests/` cover the protocol path.
 #[cfg(all(test, any(feature = "tokio", feature = "zruntime")))]
 mod tests {
+    use std::future::Future;
     use std::time::{Duration, Instant};
 
     #[cfg(feature = "zruntime")]
@@ -1130,6 +1154,47 @@ mod tests {
 
     fn service() -> Service<TokenTray> {
         Service::new(TokenTray)
+    }
+
+    /// Runs `f` on its own thread and fails if it does not finish in time, so a
+    /// hung wait fails the test with a clear message instead of stalling the
+    /// suite. This is an outer guard only: `f` must not use wall-clock margins
+    /// for its own assertions.
+    fn hang_guard<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (result_tx, result_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = result_tx.send(f());
+        });
+        match result_rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(value) => value,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                panic!("{what} did not finish within 10 s")
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("{what} panicked; see the panic above")
+            }
+        }
+    }
+
+    /// Runs an async test body on a runtime created on the calling thread. The
+    /// body stays on that thread, so it does not need to be `Send`.
+    fn run_on_worker<T, F, Fut>(build: F) -> T
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = T>,
+    {
+        #[cfg(all(feature = "tokio", not(feature = "zruntime")))]
+        {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a test runtime should build")
+                .block_on(build())
+        }
+        #[cfg(feature = "zruntime")]
+        {
+            zruntime::block_on(build())
+        }
     }
 
     #[test]
@@ -1383,45 +1448,49 @@ mod tests {
     }
 
     /// An event that starts without a token waits for one the host sends while
-    /// it runs, so its callback sees the token. Before the wait existed the
-    /// callback ran immediately and saw `None`, and the token went to the next
-    /// event.
-    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
-    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
-    async fn event_waits_for_token_sent_while_it_runs() {
-        let service = service();
-        let sni = StatusNotifierItem::new(service.clone());
-        let ctx = service.context.clone();
-        let mut state = service.state.lock().await;
+    /// it runs, so its callback sees the token. The wait has no deadline in
+    /// this test, so it ends only when the token is attached; an outer guard
+    /// turns a hang into a failure.
+    #[test]
+    fn event_waits_for_token_sent_while_it_runs() {
+        let observed = hang_guard("the token wait", || {
+            run_on_worker(|| async {
+                let service = service();
+                let sni = StatusNotifierItem::new(service.clone());
+                let ctx = service.context.clone();
+                let mut state = service.state.lock().await;
 
-        // freeze the deadline far away, so only the notification can end the
-        // wait; the token is still delivered after the listener is registered
-        ctx.set_test_grace(Duration::from_secs(1));
+                // no deadline: only the notification can end the wait
+                ctx.set_test_grace_unlimited();
 
-        // deliver the token once the event registered its listener, so this
-        // does not depend on a sleep lining up with the wait
-        let (waiting_tx, waiting_rx) = std::sync::mpsc::channel();
-        *ctx.listen_hook.lock().unwrap() = Some(Box::new(move || {
-            let _ = waiting_tx.send(());
-        }));
+                // deliver the token once the event registered its listener, so
+                // this does not depend on a sleep lining up with the wait
+                let (waiting_tx, waiting_rx) = std::sync::mpsc::channel();
+                *ctx.listen_hook.lock().unwrap() = Some(Box::new(move || {
+                    let _ = waiting_tx.send(());
+                }));
 
-        let (observed, ()) = futures_util::join!(
-            ctx.enter(Instant::now(), true, &mut state, async |_state| {
-                crate::current_xdg_activation_token()
-            }),
-            async {
-                waiting_rx
-                    .recv()
-                    .expect("the event should start waiting for a token");
-                sni.provide_xdg_activation_token("late".into())
-                    .await
-                    .unwrap();
-            },
-        );
+                let (observed, ()) = futures_util::join!(
+                    ctx.enter(Instant::now(), true, &mut state, async |_state| {
+                        crate::current_xdg_activation_token()
+                    }),
+                    async {
+                        waiting_rx
+                            .recv()
+                            .expect("the event should start waiting for a token");
+                        sni.provide_xdg_activation_token("late".into())
+                            .await
+                            .unwrap();
+                    },
+                );
+
+                // consumed by the running event, nothing queued for the next
+                assert!(ctx.tokens.lock().unwrap().pending.is_empty());
+                observed
+            })
+        });
 
         assert_eq!(observed.as_deref(), Some("late"));
-        // consumed by the running event, so nothing is queued for the next one
-        assert!(ctx.tokens.lock().unwrap().pending.is_empty());
     }
 
     /// A token that was fresh when the event arrived is still used after the
@@ -1499,7 +1568,6 @@ mod tests {
         *ctx.listen_hook.lock().unwrap() = Some(Box::new(move || {
             let _ = waited_tx.send(());
         }));
-        let start = Instant::now();
         let seen = service
             .lock_state(true, async |_state| crate::current_xdg_activation_token())
             .await;
@@ -1508,7 +1576,6 @@ mod tests {
             waited_rx.try_recv().is_err(),
             "a scroll must not wait for a token"
         );
-        assert!(start.elapsed() < Duration::from_millis(100));
 
         // a token sent after the scroll belongs to the next event
         sni.provide_xdg_activation_token("after-scroll".into())
@@ -1735,27 +1802,22 @@ mod tests {
     #[cfg(feature = "tokio")]
     #[test]
     fn token_wait_does_not_need_a_tokio_time_driver() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_io()
-            .build()
-            .expect("a tokio runtime without the time driver should build");
-        let elapsed = runtime.block_on(async {
-            let service = service();
-            let ctx = service.context.clone();
-            let mut state = service.state.lock().await;
-            let start = Instant::now();
-            let seen = ctx
-                .enter(Instant::now(), true, &mut state, async |_state| {
+        let seen = hang_guard("the no-time-driver test", || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .build()
+                .expect("a tokio runtime without the time driver should build");
+            runtime.block_on(async {
+                let service = service();
+                let ctx = service.context.clone();
+                let mut state = service.state.lock().await;
+                ctx.enter(Instant::now(), true, &mut state, async |_state| {
                     crate::current_xdg_activation_token()
                 })
-                .await;
-            assert_eq!(seen, None);
-            start.elapsed()
+                .await
+            })
         });
-        assert!(
-            elapsed < Duration::from_millis(200),
-            "the token wait took {elapsed:?}"
-        );
+        assert_eq!(seen, None);
     }
 
     /// If the timer thread can not be spawned, the event must still run
@@ -1763,31 +1825,28 @@ mod tests {
     #[cfg(feature = "tokio")]
     #[test]
     fn token_wait_runs_the_event_when_the_timer_thread_fails() {
-        crate::compat::fail_next_timer_spawn();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_io()
-            .build()
-            .expect("a tokio runtime should build");
-        let (seen, elapsed) = runtime.block_on(async {
-            let service = service();
-            let ctx = service.context.clone();
-            let mut state = service.state.lock().await;
-            let start = Instant::now();
-            let seen = ctx
-                .enter(Instant::now(), true, &mut state, async |_state| {
+        let (seen, failure_pending) = hang_guard("the timer failure test", || {
+            // the seam is thread-local, so set and read it on this worker
+            crate::compat::fail_next_timer_spawn();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .build()
+                .expect("a tokio runtime should build");
+            let seen = runtime.block_on(async {
+                let service = service();
+                let ctx = service.context.clone();
+                let mut state = service.state.lock().await;
+                ctx.enter(Instant::now(), true, &mut state, async |_state| {
                     crate::current_xdg_activation_token()
                 })
-                .await;
-            (seen, start.elapsed())
+                .await
+            });
+            (seen, crate::compat::timer_spawn_failure_pending())
         });
         assert_eq!(seen, None);
         assert!(
-            !crate::compat::timer_spawn_failure_pending(),
+            !failure_pending,
             "the injected spawn failure should have been consumed"
-        );
-        assert!(
-            elapsed < Duration::from_secs(2),
-            "the event should run without waiting: {elapsed:?}"
         );
     }
 

@@ -27,8 +27,6 @@ zruntime = [
 ]
 
 [dependencies]
-arc-swap = "1"
-crossbeam-queue = "0.3"
 event-listener = "5"
 pastey = "0.2"
 futures-util = "0.3"

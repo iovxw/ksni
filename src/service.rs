@@ -228,9 +228,8 @@ impl<T: Tray> Service<T> {
         F: AsyncFnOnce(&mut State<T>) -> R,
     {
         if may_open_window {
-            let token = self.context.retrieve_token().await;
             let mut state = self.state.lock().await;
-            self.context.enter(token, &mut state, f).await
+            self.context.enter(&mut state, f).await
         } else {
             let mut state = self.state.lock().await;
             f(&mut state).await

@@ -1011,8 +1011,8 @@ pub fn xdg_activation_token_assertions(
 ///
 /// - A group containing only non-`clicked` events (`opened`/`closed`, i.e.
 ///   submenu expansion) must not consume a token.
-/// - A group with several `clicked` events consumes one token per event, in
-///   order.
+/// - A group with several `clicked` events consumes one token for the whole
+///   group; every callback in that group sees the same token.
 pub fn xdg_activation_token_group_assertions(
     connection: &Connection,
     service_name: &str,
@@ -1057,7 +1057,8 @@ pub fn xdg_activation_token_group_assertions(
         Some(&Some("group-keep".to_owned()))
     );
 
-    // Several "clicked" events in one group consume one token each, in order.
+    // Several "clicked" events in one group consume one token for the group,
+    // so both callbacks see the first token.
     sni.call::<_, _, ()>("ProvideXdgActivationToken", &("group-first",))
         .unwrap();
     sni.call::<_, _, ()>("ProvideXdgActivationToken", &("group-second",))
@@ -1074,13 +1075,13 @@ pub fn xdg_activation_token_group_assertions(
     assert_eq!(not_found, Vec::<i32>::new());
     let tokens = snapshot_events(events).menu_click_tokens;
     assert_eq!(tokens[tokens.len() - 2].as_deref(), Some("group-first"));
-    assert_eq!(tokens[tokens.len() - 1].as_deref(), Some("group-second"));
+    assert_eq!(tokens[tokens.len() - 1].as_deref(), Some("group-first"));
 
-    // The queue is empty again.
+    // The unconsumed second token is still queued for the next event.
     sni.call::<_, _, ()>("Activate", &(61_i32, 62_i32)).unwrap();
     assert_eq!(
         snapshot_events(events).activation_tokens.last(),
-        Some(&None)
+        Some(&Some("group-second".to_owned()))
     );
 }
 

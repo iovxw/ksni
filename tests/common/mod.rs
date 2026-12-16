@@ -3,7 +3,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ksni::menu::{
-    CheckmarkItem, Disposition, RadioGroup, RadioItem, StandardItem, SubMenu, TextDirection,
+    CheckmarkItem, Disposition, RadioGroup, RadioItem, StandardItem, Submenu, TextDirection,
 };
 use ksni::{Category, Icon, MenuItem, Status, ToolTip};
 pub mod blocking_zbus;
@@ -382,7 +382,7 @@ impl<const MENU_ON_ACTIVATE: bool> ksni::Tray for TestTray<MENU_ON_ACTIVATE> {
                 ..Default::default()
             }
             .into(),
-            SubMenu {
+            Submenu {
                 label: self.submenu_label.clone(),
                 submenu: {
                     let mut children = vec![StandardItem {

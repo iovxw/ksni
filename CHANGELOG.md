@@ -16,6 +16,7 @@ BREAKING CHANGES
   - `StandardItem::activate`, `CheckmarkItem::activate` and `RadioGroup::select`
 - Event callbacks now wait for the XDG token before running
   - The wait can be limited by `xdg_token_timeout`
+- `SubMenu` -> `Submenu`
 - Protocol: Minimal menu layout updates
   - `LayoutUpdated` is emitted for each submenu instead of the whole menu
   - The old behavior was a workaround for some broken hosts, they are fixed now

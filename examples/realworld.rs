@@ -46,7 +46,7 @@ impl ksni::Tray for ImeTray {
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::*;
         vec![
-            SubMenu {
+            Submenu {
                 label: "Input Method".into(),
                 submenu: vec![RadioGroup {
                     selected: self.selected_im,

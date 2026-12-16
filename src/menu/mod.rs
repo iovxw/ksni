@@ -83,7 +83,7 @@ pub enum MenuItem<T> {
     /// A separator
     Separator,
     Checkmark(CheckmarkItem<T>),
-    SubMenu(SubMenu<T>),
+    Submenu(Submenu<T>),
     RadioGroup(RadioGroup<T>),
 }
 
@@ -93,7 +93,7 @@ impl<T> fmt::Debug for MenuItem<T> {
             MenuItem::Standard(item) => f.debug_tuple("Standard").field(item).finish(),
             MenuItem::Separator => f.debug_tuple("Separator").finish(),
             MenuItem::Checkmark(item) => f.debug_tuple("Checkmark").field(item).finish(),
-            MenuItem::SubMenu(item) => f.debug_tuple("SubMenu").field(item).finish(),
+            MenuItem::Submenu(item) => f.debug_tuple("Submenu").field(item).finish(),
             MenuItem::RadioGroup(item) => f.debug_tuple("RadioGroup").field(item).finish(),
         }
     }
@@ -218,7 +218,7 @@ impl<T: 'static> From<StandardItem<T>> for RawMenuItem<T> {
 }
 
 /// Menu item, a container of another menu tree
-pub struct SubMenu<T> {
+pub struct Submenu<T> {
     /// Text of the item, except that:
     /// -# two consecutive underscore characters "__" are displayed as a
     /// single underscore,
@@ -257,9 +257,9 @@ pub struct SubMenu<T> {
     pub submenu: Vec<MenuItem<T>>,
 }
 
-impl<T> fmt::Debug for SubMenu<T> {
+impl<T> fmt::Debug for Submenu<T> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.debug_struct("SubMenu")
+        f.debug_struct("Submenu")
             .field("label", &self.label)
             .field("accessible_desc", &self.accessible_desc)
             .field("enabled", &self.enabled)
@@ -273,7 +273,7 @@ impl<T> fmt::Debug for SubMenu<T> {
     }
 }
 
-impl<T> Default for SubMenu<T> {
+impl<T> Default for Submenu<T> {
     fn default() -> Self {
         Self {
             label: String::default(),
@@ -289,14 +289,14 @@ impl<T> Default for SubMenu<T> {
     }
 }
 
-impl<T> From<SubMenu<T>> for MenuItem<T> {
-    fn from(item: SubMenu<T>) -> Self {
-        MenuItem::SubMenu(item)
+impl<T> From<Submenu<T>> for MenuItem<T> {
+    fn from(item: Submenu<T>) -> Self {
+        MenuItem::Submenu(item)
     }
 }
 
-impl<T> From<SubMenu<T>> for RawMenuItem<T> {
-    fn from(item: SubMenu<T>) -> Self {
+impl<T> From<Submenu<T>> for RawMenuItem<T> {
+    fn from(item: Submenu<T>) -> Self {
         Self {
             r#type: ItemType::Standard,
             label: item.label,
@@ -1324,7 +1324,7 @@ pub(crate) fn menu_flatten<T: 'static>(
                     result.push((item.into(), Vec::new()));
                     result[parent_index].1.push(index);
                 }
-                MenuItem::SubMenu(mut item) => {
+                MenuItem::Submenu(mut item) => {
                     let submenu = std::mem::replace(&mut item.submenu, Default::default());
                     let index = result.len();
                     result.push((item.into(), Vec::with_capacity(submenu.len())));
@@ -1437,7 +1437,7 @@ mod test {
             desc(&check.to_dbus_map(&PropertyFilter::default())).as_deref(),
             Some("Current choice")
         );
-        let sub: RawMenuItem<()> = SubMenu {
+        let sub: RawMenuItem<()> = Submenu {
             accessible_desc: "More".into(),
             ..Default::default()
         }
@@ -1504,7 +1504,7 @@ mod test {
         }
         .into();
         assert!(!base.same_item(&checkmark));
-        let submenu: RawMenuItem<()> = SubMenu {
+        let submenu: RawMenuItem<()> = Submenu {
             label: "Open".into(),
             ..Default::default()
         }
@@ -1532,10 +1532,10 @@ mod test {
     #[test]
     fn test_menu_flatten() {
         let x: Vec<MenuItem<()>> = vec![
-            SubMenu {
+            Submenu {
                 label: "a".into(),
                 submenu: vec![
-                    SubMenu {
+                    Submenu {
                         label: "a1".into(),
                         submenu: vec![StandardItem {
                             label: "a1.1".into(),
@@ -1559,7 +1559,7 @@ mod test {
                 ..Default::default()
             }
             .into(),
-            SubMenu {
+            Submenu {
                 label: "c".into(),
                 submenu: vec![
                     StandardItem {
@@ -1567,7 +1567,7 @@ mod test {
                         ..Default::default()
                     }
                     .into(),
-                    SubMenu {
+                    Submenu {
                         label: "c2".into(),
                         submenu: vec![StandardItem {
                             label: "c2.1".into(),

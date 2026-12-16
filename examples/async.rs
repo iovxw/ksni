@@ -19,10 +19,10 @@ impl ksni::Tray for MyTray {
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::*;
         vec![
-            SubMenu {
+            Submenu {
                 label: "a".into(),
                 submenu: vec![
-                    SubMenu {
+                    Submenu {
                         label: "a1".into(),
                         submenu: vec![
                             StandardItem {

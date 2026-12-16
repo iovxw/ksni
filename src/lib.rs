@@ -227,8 +227,8 @@ pub trait Tray: Sized + Send + 'static {
     /// This method is semantically called before the root menu is shown, although the host may
     /// call it after or while the menu is being displayed.
     ///
-    /// The root menu is the first level of the [`Self::menu`], not any [`menu::SubMenu`].
-    // TODO: next version /// Use [`menu::SubMenu::about_to_show`] for submenus.
+    /// The root menu is the first level of the [`Self::menu`], not any [`menu::Submenu`].
+    // TODO: next version /// Use [`menu::Submenu::about_to_show`] for submenus.
     fn menu_about_to_show(&mut self) {
         let _ignore_error = NO_ABOUT_TO_SHOW.try_with(|b| b.set(true));
     }

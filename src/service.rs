@@ -882,10 +882,10 @@ mod tests {
 
         fn menu(&self) -> Vec<crate::MenuItem<Self>> {
             vec![
-                crate::menu::SubMenu {
+                crate::menu::Submenu {
                     label: "root-submenu".into(),
                     submenu: vec![
-                        crate::menu::SubMenu {
+                        crate::menu::Submenu {
                             label: "nested-submenu".into(),
                             submenu: vec![StandardItem {
                                 label: "deep-item".into(),
@@ -1048,7 +1048,7 @@ mod tests {
         }
 
         fn menu(&self) -> Vec<crate::MenuItem<Self>> {
-            let mut submenu = vec![crate::menu::SubMenu {
+            let mut submenu = vec![crate::menu::Submenu {
                 label: "nested-submenu".into(),
                 submenu: vec![StandardItem {
                     label: "deep-item".into(),
@@ -1076,7 +1076,7 @@ mod tests {
             );
 
             vec![
-                crate::menu::SubMenu {
+                crate::menu::Submenu {
                     label: "root-submenu".into(),
                     submenu,
                     ..Default::default()
@@ -1140,7 +1140,7 @@ mod tests {
 
         fn menu(&self) -> Vec<crate::MenuItem<Self>> {
             vec![
-                crate::menu::SubMenu {
+                crate::menu::Submenu {
                     label: "empty".into(),
                     submenu: if self.filled {
                         vec![StandardItem {
@@ -1244,7 +1244,7 @@ mod tests {
         let old_children = service.menu.get(&0).unwrap().children.clone();
 
         let mut items: Vec<crate::MenuItem<TestTray>> = TestTray.menu();
-        if let crate::MenuItem::SubMenu(item) = &mut items[0] {
+        if let crate::MenuItem::Submenu(item) = &mut items[0] {
             item.label = "renamed".into();
         } else {
             panic!("expected a submenu");
@@ -1589,7 +1589,7 @@ mod tests {
 
             fn menu(&self) -> Vec<crate::MenuItem<Self>> {
                 vec![
-                    crate::menu::SubMenu {
+                    crate::menu::Submenu {
                         label: "0".into(),
                         submenu: vec![
                             StandardItem {
@@ -1597,7 +1597,7 @@ mod tests {
                                 ..Default::default()
                             }
                             .into(),
-                            crate::menu::SubMenu {
+                            crate::menu::Submenu {
                                 label: "0.1".into(),
                                 submenu: vec![
                                     StandardItem {
@@ -1605,7 +1605,7 @@ mod tests {
                                         ..Default::default()
                                     }
                                     .into(),
-                                    crate::menu::SubMenu {
+                                    crate::menu::Submenu {
                                         label: "0.1.1".into(),
                                         submenu: vec![
                                             StandardItem {
@@ -1613,10 +1613,10 @@ mod tests {
                                                 ..Default::default()
                                             }
                                             .into(),
-                                            crate::menu::SubMenu {
+                                            crate::menu::Submenu {
                                                 label: "0.1.1.1".into(),
                                                 submenu: vec![
-                                                    crate::menu::SubMenu {
+                                                    crate::menu::Submenu {
                                                         label: "0.1.1.1.0".into(),
                                                         submenu: vec![
                                                             StandardItem {
@@ -1624,7 +1624,7 @@ mod tests {
                                                                 ..Default::default()
                                                             }
                                                             .into(),
-                                                            crate::menu::SubMenu {
+                                                            crate::menu::Submenu {
                                                                 label: "0.1.1.1.0.1".into(),
                                                                 submenu: vec![StandardItem {
                                                                     label: "0.1.1.1.0.1.0".into(),
@@ -1670,7 +1670,7 @@ mod tests {
                                 ..Default::default()
                             }
                             .into(),
-                            crate::menu::SubMenu {
+                            crate::menu::Submenu {
                                 label: "0.3".into(),
                                 submenu: vec![StandardItem {
                                     label: "0.3.0".into(),
@@ -1689,7 +1689,7 @@ mod tests {
                         ..Default::default()
                     }
                     .into(),
-                    crate::menu::SubMenu {
+                    crate::menu::Submenu {
                         label: "2".into(),
                         submenu: vec![
                             StandardItem {
@@ -1697,7 +1697,7 @@ mod tests {
                                 ..Default::default()
                             }
                             .into(),
-                            crate::menu::SubMenu {
+                            crate::menu::Submenu {
                                 label: "2.1".into(),
                                 submenu: vec![
                                     StandardItem {
@@ -1710,7 +1710,7 @@ mod tests {
                                         ..Default::default()
                                     }
                                     .into(),
-                                    crate::menu::SubMenu {
+                                    crate::menu::Submenu {
                                         label: "2.1.2".into(),
                                         submenu: vec![StandardItem {
                                             label: "2.1.2.0".into(),
@@ -1733,12 +1733,12 @@ mod tests {
                         ..Default::default()
                     }
                     .into(),
-                    crate::menu::SubMenu {
+                    crate::menu::Submenu {
                         label: "3".into(),
                         submenu: vec![
-                            crate::menu::SubMenu {
+                            crate::menu::Submenu {
                                 label: "3.0".into(),
-                                submenu: vec![crate::menu::SubMenu {
+                                submenu: vec![crate::menu::Submenu {
                                     label: "3.0.0".into(),
                                     submenu: vec![
                                         StandardItem {
@@ -1751,7 +1751,7 @@ mod tests {
                                             ..Default::default()
                                         }
                                         .into(),
-                                        crate::menu::SubMenu {
+                                        crate::menu::Submenu {
                                             label: "3.0.0.2".into(),
                                             submenu: Vec::new(),
                                             ..Default::default()
@@ -1774,7 +1774,7 @@ mod tests {
                                 ..Default::default()
                             }
                             .into(),
-                            crate::menu::SubMenu {
+                            crate::menu::Submenu {
                                 label: "3.2".into(),
                                 submenu: Vec::new(),
                                 ..Default::default()
@@ -1785,7 +1785,7 @@ mod tests {
                                 ..Default::default()
                             }
                             .into(),
-                            crate::menu::SubMenu {
+                            crate::menu::Submenu {
                                 label: "3.4".into(),
                                 submenu: vec![
                                     StandardItem {
@@ -1798,7 +1798,7 @@ mod tests {
                                         ..Default::default()
                                     }
                                     .into(),
-                                    crate::menu::SubMenu {
+                                    crate::menu::Submenu {
                                         label: "3.4.2".into(),
                                         submenu: Vec::new(),
                                         ..Default::default()
@@ -1812,7 +1812,7 @@ mod tests {
                         ..Default::default()
                     }
                     .into(),
-                    crate::menu::SubMenu {
+                    crate::menu::Submenu {
                         label: "4".into(),
                         submenu: Vec::new(),
                         ..Default::default()
@@ -1823,7 +1823,7 @@ mod tests {
                         ..Default::default()
                     }
                     .into(),
-                    crate::menu::SubMenu {
+                    crate::menu::Submenu {
                         label: "6".into(),
                         submenu: vec![
                             StandardItem {
@@ -1831,7 +1831,7 @@ mod tests {
                                 ..Default::default()
                             }
                             .into(),
-                            crate::menu::SubMenu {
+                            crate::menu::Submenu {
                                 label: "6.1".into(),
                                 submenu: Vec::new(),
                                 ..Default::default()
@@ -2245,7 +2245,7 @@ mod tests {
                 .into();
 
                 for depth in (0..DEPTH).rev() {
-                    item = crate::menu::SubMenu {
+                    item = crate::menu::Submenu {
                         label: depth.to_string(),
                         submenu: vec![item],
                         ..Default::default()

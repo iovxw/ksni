@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::{Disposition, MenuItem, RadioGroup, RadioItem, StandardItem, SubMenu};
+use super::{Disposition, MenuItem, RadioGroup, RadioItem, StandardItem, Submenu};
 
 /// A program-friendly [`MenuItem`]
 ///
@@ -235,7 +235,7 @@ impl<T: 'static> From<Node<T>> for MenuItem<T> {
             } => {
                 let submenu_items: Vec<MenuItem<T>> =
                     submenu.into_iter().map(MenuItem::from).collect();
-                SubMenu {
+                Submenu {
                     label,
                     accessible_desc,
                     enabled,

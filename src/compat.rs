@@ -10,8 +10,10 @@ mod tokio {
     pub use tokio::sync::Mutex;
     #[cfg(feature = "zruntime")]
     pub use tokio::sync::MutexGuard;
+    pub use tokio::sync::Notify;
     #[cfg(not(feature = "zruntime"))]
     pub use tokio::task_local;
+    pub use tokio::time::sleep;
 
     // remove the return value to compat with zruntime
     pub fn spawn<F>(future: F)
@@ -50,6 +52,7 @@ pub use tokio::*;
 #[cfg(feature = "zruntime")]
 mod zrt {
     use std::future::Future;
+    use std::time::Duration;
 
     pub use task_local::task_local;
     #[cfg(all(feature = "blocking", not(feature = "tokio")))]
@@ -57,6 +60,26 @@ mod zrt {
     pub use zruntime::lock::Mutex;
     #[cfg(feature = "tokio")]
     pub use zruntime::lock::MutexGuard;
+
+    pub struct Notify(zruntime::Event);
+
+    impl Notify {
+        pub fn new() -> Self {
+            Self(zruntime::Event::new())
+        }
+
+        // do not use async fn, we need call listen() immediately
+        pub fn notified(&self) -> impl Future<Output = ()> + '_ {
+            let listener = self.0.listen(); // listen first
+            async move {
+                listener.await;
+            }
+        }
+
+        pub fn notify_waiters(&self) {
+            self.0.notify(usize::MAX);
+        }
+    }
 
     pub fn spawn<F>(future: F)
     where
@@ -66,12 +89,20 @@ mod zrt {
         zruntime::spawn(future).detach();
     }
 
+    pub async fn sleep(duration: Duration) {
+        zruntime::SharedRuntime::current()
+            .expect("zruntime should be available")
+            .sleep(duration)
+            .await;
+    }
+
     #[doc(hidden)]
     #[macro_export]
     macro_rules! select {
         ($($patten:pat = $exp:expr => $blk:block)*) => {
             futures_util::select! {
-                $( v = $exp => {
+                $( v = futures_util::FutureExt::fuse($exp) => {
+                    #[allow(irrefutable_let_patterns)]
                     let $patten = v else { continue };
                     $blk
                 } )*
@@ -130,6 +161,9 @@ pub use zrt::*;
 mod both {
     use std::future::Future;
     use std::ops::{Deref, DerefMut};
+    use std::time::Duration;
+
+    use futures_util::future::Either;
 
     // These are runtime-agnostic, so just use the zrt implementations. Macros in
     // particular cannot be selected at run time.
@@ -148,6 +182,14 @@ mod both {
             super::tokio::spawn(future);
         } else {
             super::zrt::spawn(future);
+        }
+    }
+
+    pub async fn sleep(duration: Duration) {
+        if tokio_running() {
+            super::tokio::sleep(duration).await
+        } else {
+            super::zrt::sleep(duration).await
         }
     }
 
@@ -206,6 +248,50 @@ mod both {
             match &mut self.0 {
                 MutexGuardInner::Tokio(guard) => &mut **guard,
                 MutexGuardInner::ZRuntime(guard) => &mut **guard,
+            }
+        }
+    }
+
+    /// Always listen before check, and re-check the queue in a
+    /// loop after each notification.
+    ///
+    /// ```ignore
+    /// loop {
+    ///     let notified = notify.notified(); // listen
+    ///     if condition() { // check
+    ///         // ...
+    ///         break;
+    ///     }
+    ///     notified.await;
+    /// }
+    /// ```
+    pub struct Notify(NotifyInner);
+
+    enum NotifyInner {
+        Tokio(super::tokio::Notify),
+        ZRuntime(super::zrt::Notify),
+    }
+
+    impl Notify {
+        pub fn new() -> Self {
+            if tokio_running() {
+                Self(NotifyInner::Tokio(super::tokio::Notify::new()))
+            } else {
+                Self(NotifyInner::ZRuntime(super::zrt::Notify::new()))
+            }
+        }
+
+        pub fn notified(&self) -> impl Future<Output = ()> + '_ {
+            match &self.0 {
+                NotifyInner::Tokio(n) => Either::Left(n.notified()),
+                NotifyInner::ZRuntime(n) => Either::Right(n.notified()),
+            }
+        }
+
+        pub fn notify_waiters(&self) {
+            match &self.0 {
+                NotifyInner::Tokio(n) => n.notify_waiters(),
+                NotifyInner::ZRuntime(n) => n.notify_waiters(),
             }
         }
     }

@@ -50,7 +50,7 @@ impl ksni::Tray for ImeTray {
                 label: "Input Method".into(),
                 submenu: vec![RadioGroup {
                     selected: self.selected_im,
-                    select: Box::new(|this: &mut Self, selected| {
+                    select: Box::new(|this: &mut Self, selected, _| {
                         this.switching_im = true;
                         this.notifier
                             .send(TrayMessage::SelectIm {
@@ -77,7 +77,7 @@ impl ksni::Tray for ImeTray {
             StandardItem {
                 label: "Reload config".into(),
                 icon_name: "reload".into(),
-                activate: Box::new(|_| {
+                activate: Box::new(|_, _| {
                     // run blocking operation in a new task
                     tokio::spawn(async {
                         tokio::process::Command::new("echo")
@@ -93,7 +93,7 @@ impl ksni::Tray for ImeTray {
             StandardItem {
                 label: "Exit".into(),
                 icon_name: "application-exit".into(),
-                activate: Box::new(|this: &mut Self| {
+                activate: Box::new(|this: &mut Self, _| {
                     this.notifier
                         .send(TrayMessage::Exit)
                         .expect("main thread alive");

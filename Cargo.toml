@@ -27,7 +27,6 @@ zruntime = [
 ]
 
 [dependencies]
-arc-swap = "1"
 crossbeam-queue = "0.3"
 pastey = "0.2"
 futures-util = "0.3"
@@ -35,7 +34,7 @@ rustc-hash = "2"
 zbus = { version = "6", default-features = false, features = ["proxy", "service"] }
 serde = { version = "1", features = ["derive"] }
 
-tokio = { version = "1", features = ["rt", "macros"], optional = true }
+tokio = { version = "1", features = ["rt", "macros", "time"], optional = true }
 
 zruntime = { version = "0.2", default-features = false, features = ["runtime", "helper", "lock", "unblock"], optional = true }
 futures-channel = { version = "0.3", optional = true }

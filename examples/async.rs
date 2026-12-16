@@ -51,7 +51,7 @@ impl ksni::Tray for MyTray {
             MenuItem::Separator,
             RadioGroup {
                 selected: self.selected_option,
-                select: Box::new(|this: &mut Self, current| {
+                select: Box::new(|this: &mut Self, current, _| {
                     this.selected_option = current;
                 }),
                 options: vec![
@@ -74,14 +74,14 @@ impl ksni::Tray for MyTray {
             CheckmarkItem {
                 label: "Checkable".into(),
                 checked: self.checked,
-                activate: Box::new(|this: &mut Self| this.checked = !this.checked),
+                activate: Box::new(|this: &mut Self, _| this.checked = !this.checked),
                 ..Default::default()
             }
             .into(),
             StandardItem {
                 label: "Exit".into(),
                 icon_name: "application-exit".into(),
-                activate: Box::new(|_| std::process::exit(0)),
+                activate: Box::new(|_, _| std::process::exit(0)),
                 ..Default::default()
             }
             .into(),

@@ -1,17 +1,16 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use arc_swap::ArcSwapOption;
-use crossbeam_queue::SegQueue;
+use crossbeam_queue::ArrayQueue;
 use rustc_hash::FxHashMap;
 use serde::Serialize;
 use zbus::names::InterfaceName;
 use zbus::{object_server::SignalEmitter, Connection};
 use zbus::{ObjectPath, OwnedVariant, Type, Variant};
 
-use crate::compat::task_local;
+use crate::compat::{select, sleep, Notify};
 use crate::menu::{MenuProperty, PropertyFilter, PropertySet};
-use crate::service::{Service, State};
+use crate::service::Service;
 use crate::{Icon, ToolTip, Tray};
 
 pub const SNI_PATH: ObjectPath = ObjectPath::from_static_str_unchecked("/StatusNotifierItem");
@@ -21,98 +20,58 @@ pub const SNI_INTERFACE: InterfaceName =
 pub const MENU_INTERFACE: InterfaceName =
     InterfaceName::from_static_str_unchecked("com.canonical.dbusmenu");
 
-/// ```text
-///               |<token is valid in this duration>|
-///  <------------|----------------|----------------|-------------->
-///               ↑                ↑                ↑
-///            -100ms              0              +20ms
-///         TOKEN_MAX_AGE    EVENT ARRIVED   TOKEN_GRACE_PERIOD
-/// ```
+/// How old a queued token may be when it is dequeued before it is discarded.
 ///
-/// How long a token may stay queued before it is considered stale. When a token
-/// is dequeued and it was obtained longer ago than this, it is discarded and the
-/// next queued token is tried.
-const TOKEN_MAX_AGE: Duration = Duration::from_millis(100);
-
-/// How long after an event starts a token arriving late may still be attached
-/// to that running event. A token arriving later is queued for the next event.
-const TOKEN_GRACE_PERIOD: Duration = Duration::from_millis(20);
-
-task_local! {
-    static DBUS_CONTEXT: Context;
-}
-
-#[derive(Debug, PartialEq, Clone)]
-pub enum TokenState {
-    Ready(String),
-    Waiting(Instant),
-}
-
-impl From<TokenState> for Option<String> {
-    fn from(value: TokenState) -> Self {
-        match value {
-            TokenState::Ready(t) => Some(t),
-            _ => None,
-        }
-    }
-}
+/// The host provides a token right before the event it belongs to, so a token
+/// that has been waiting this long is an orphan: its event was never delivered,
+/// or was one that does not consume a token. Delivering such a token to a later
+/// event would use a token the compositor may already have expired.
+const TOKEN_MAX_AGE: Duration = Duration::from_secs(1);
 
 /// Shared state between zbus interfaces
 #[derive(Clone)]
 pub struct Context {
-    current_event_token: Arc<ArcSwapOption<TokenState>>,
-    pending_tokens: Arc<SegQueue<(Instant, String)>>,
+    token_notifier: Arc<Notify>,
+    pending_tokens: Arc<ArrayQueue<(Instant, String)>>,
+    xdg_token_timeout: Duration,
 }
 
 impl Context {
-    pub fn new() -> Self {
-        let token_queue = Arc::new(SegQueue::new());
+    pub fn new(xdg_token_timeout: Duration) -> Self {
         Context {
-            current_event_token: Arc::new(ArcSwapOption::empty()),
-            pending_tokens: token_queue,
+            token_notifier: Arc::new(Notify::new()),
+            pending_tokens: Arc::new(ArrayQueue::new(32)),
+            xdg_token_timeout,
         }
     }
 
-    pub fn from_env() -> Option<Self> {
-        DBUS_CONTEXT.try_get().ok()
-    }
+    pub async fn retrieve_tokens(&self, n: usize) -> Vec<String> {
+        if n == 0 {
+            return Vec::new();
+        }
+        let mut tokens = Vec::with_capacity(n);
+        let mut timeout = std::pin::pin!(sleep(self.xdg_token_timeout));
 
-    pub async fn retrieve_token(&self) -> TokenState {
-        while let Some((timestamp, token)) = self.pending_tokens.pop() {
-            if timestamp.elapsed() <= TOKEN_MAX_AGE {
-                return TokenState::Ready(token);
+        loop {
+            // register notified before the check to avoid notify lost
+            let wait = self.token_notifier.notified();
+            while let Some((timestamp, token)) = self.pending_tokens.pop() {
+                if timestamp.elapsed() > TOKEN_MAX_AGE {
+                    continue;
+                }
+                tokens.push(token);
+                if tokens.len() >= n {
+                    return tokens;
+                }
+            }
+            select! {
+                _ = wait => {}
+                _ = &mut timeout => {
+                    break;
+                }
             }
         }
-        TokenState::Waiting(Instant::now())
-    }
-
-    pub async fn enter<F: AsyncFnOnce(&mut State<T>) -> R, R, T>(
-        &self,
-        init_token: TokenState,
-        // require state lock to ensure we are the only running event
-        // so it's safe to override current_event_token
-        state: &mut State<T>,
-        f: F,
-    ) -> R {
-        debug_assert!(self.current_event_token.load().is_none());
-        self.current_event_token.store(Some(Arc::new(init_token)));
-        struct TokenGuard<'a>(&'a Context);
-        impl<'a> Drop for TokenGuard<'a> {
-            fn drop(&mut self) {
-                self.0.current_event_token.store(None);
-            }
-        }
-        let _defer = TokenGuard(self);
-        DBUS_CONTEXT.scope(self.clone(), f(state)).await
-    }
-
-    pub fn current_event_token(&self) -> Option<String> {
-        self.current_event_token
-            .load()
-            .as_deref()
-            .cloned()
-            .map(Into::into)
-            .flatten()
+        tokens
     }
 }
 
@@ -277,11 +236,10 @@ define_members!($, common_members, {
         x: i32,
         y: i32,
     ) -> zbus::fdo::Result<()> {
-        //let mut service = self.0.state.lock().await; // do NOT use any self methods after this
-        //service.call_secondary_activate(conn, x, y).await;
+        let token = self.0.context.retrieve_tokens(1).await.into_iter().next();
         self.0
-            .lock_state(true, async |state| {
-                state.call_secondary_activate(conn, x, y).await
+            .lock_state(async |state| {
+                state.call_secondary_activate(conn, x, y, token).await
             })
             .await;
         Ok(())
@@ -289,27 +247,8 @@ define_members!($, common_members, {
 
     async fn provide_xdg_activation_token(&self, token: String) -> zbus::fdo::Result<()> {
         let token_timestamp = Instant::now();
-        let current_event_token = self.0.context.current_event_token.load();
-        let token_is_for_next_event = match current_event_token.as_deref() {
-            // event already got token, or no event yet. the token is for next event
-            Some(TokenState::Ready(_)) | None => true,
-            // event is waiting for a token
-            Some(TokenState::Waiting(event_timestamp)) => {
-                let within_grace = token_timestamp.saturating_duration_since(*event_timestamp)
-                    < TOKEN_GRACE_PERIOD;
-                // A token that is too late is for the next event. Otherwise try to
-                // attach it to the current event; if another thread stored a token
-                // first, this one is queued for the next event instead.
-                !within_grace
-                    || &*self.0.context.current_event_token.compare_and_swap(
-                        &current_event_token,
-                        Some(Arc::new(TokenState::Ready(token.clone()))),
-                    ) != &*current_event_token
-            }
-        };
-        if token_is_for_next_event {
-            let _ = self.0.context.pending_tokens.push((token_timestamp, token));
-        }
+        self.0.context.pending_tokens.force_push((token_timestamp, token));
+        self.0.context.token_notifier.notify_waiters();
         Ok(())
     }
 
@@ -319,9 +258,10 @@ define_members!($, common_members, {
         delta: i32,
         dir: crate::Orientation,
     ) -> zbus::fdo::Result<()> {
+        let token = self.0.context.retrieve_tokens(1).await.into_iter().next();
         self.0
-            .lock_state(true, async |state| {
-                state.call_scroll(conn, delta, dir).await
+            .lock_state(async |state| {
+                state.call_scroll(conn, delta, dir, token).await
             })
             .await;
         Ok(())
@@ -332,20 +272,20 @@ define_members!($, common_members, {
     async fn category(&self) -> zbus::fdo::Result<crate::Category> {
         Ok(self
             .0
-            .lock_state(false, async |state| state.get_category())
+            .lock_state(async |state| state.get_category())
             .await)
     }
 
     #[zbus(property)]
     async fn id(&self) -> zbus::fdo::Result<String> {
-        Ok(self.0.lock_state(false, async |state| state.get_id()).await)
+        Ok(self.0.lock_state(async |state| state.get_id()).await)
     }
 
     #[zbus(property)]
     async fn title(&self) -> zbus::fdo::Result<String> {
         Ok(self
             .0
-            .lock_state(false, async |state| state.get_title())
+            .lock_state(async |state| state.get_title())
             .await)
     }
 
@@ -353,7 +293,7 @@ define_members!($, common_members, {
     async fn status(&self) -> zbus::fdo::Result<crate::Status> {
         Ok(self
             .0
-            .lock_state(false, async |state| state.get_status())
+            .lock_state(async |state| state.get_status())
             .await)
     }
 
@@ -361,7 +301,7 @@ define_members!($, common_members, {
     async fn window_id(&self) -> zbus::fdo::Result<i32> {
         Ok(self
             .0
-            .lock_state(false, async |state| state.get_window_id())
+            .lock_state(async |state| state.get_window_id())
             .await)
     }
 
@@ -369,7 +309,7 @@ define_members!($, common_members, {
     async fn icon_theme_path(&self) -> zbus::fdo::Result<String> {
         Ok(self
             .0
-            .lock_state(false, async |state| state.get_icon_theme_path())
+            .lock_state(async |state| state.get_icon_theme_path())
             .await)
     }
 
@@ -387,7 +327,7 @@ define_members!($, common_members, {
     async fn icon_name(&self) -> zbus::fdo::Result<String> {
         Ok(self
             .0
-            .lock_state(false, async |state| state.get_icon_name())
+            .lock_state(async |state| state.get_icon_name())
             .await)
     }
 
@@ -395,7 +335,7 @@ define_members!($, common_members, {
     async fn icon_pixmap(&self) -> zbus::fdo::Result<Vec<Icon>> {
         Ok(self
             .0
-            .lock_state(false, async |state| state.get_icon_pixmap())
+            .lock_state(async |state| state.get_icon_pixmap())
             .await)
     }
 
@@ -403,7 +343,7 @@ define_members!($, common_members, {
     async fn overlay_icon_name(&self) -> zbus::fdo::Result<String> {
         Ok(self
             .0
-            .lock_state(false, async |state| state.get_overlay_icon_name())
+            .lock_state(async |state| state.get_overlay_icon_name())
             .await)
     }
 
@@ -411,7 +351,7 @@ define_members!($, common_members, {
     async fn overlay_icon_pixmap(&self) -> zbus::fdo::Result<Vec<Icon>> {
         Ok(self
             .0
-            .lock_state(false, async |state| state.get_overlay_icon_pixmap())
+            .lock_state(async |state| state.get_overlay_icon_pixmap())
             .await)
     }
 
@@ -419,7 +359,7 @@ define_members!($, common_members, {
     async fn attention_icon_name(&self) -> zbus::fdo::Result<String> {
         Ok(self
             .0
-            .lock_state(false, async |state| state.get_attention_icon_name())
+            .lock_state(async |state| state.get_attention_icon_name())
             .await)
     }
 
@@ -427,7 +367,7 @@ define_members!($, common_members, {
     async fn attention_icon_pixmap(&self) -> zbus::fdo::Result<Vec<Icon>> {
         Ok(self
             .0
-            .lock_state(false, async |state| state.get_attention_icon_pixmap())
+            .lock_state(async |state| state.get_attention_icon_pixmap())
             .await)
     }
 
@@ -435,7 +375,7 @@ define_members!($, common_members, {
     async fn attention_movie_name(&self) -> zbus::fdo::Result<String> {
         Ok(self
             .0
-            .lock_state(false, async |state| state.get_attention_movie_name())
+            .lock_state(async |state| state.get_attention_movie_name())
             .await)
     }
 
@@ -443,7 +383,7 @@ define_members!($, common_members, {
     async fn tool_tip(&self) -> zbus::fdo::Result<ToolTip> {
         Ok(self
             .0
-            .lock_state(false, async |state| state.get_tool_tip())
+            .lock_state(async |state| state.get_tool_tip())
             .await)
     }
 
@@ -484,8 +424,9 @@ define_members!($, activate_method, {
         x: i32,
         y: i32,
     ) -> zbus::fdo::Result<()> {
+        let token = self.0.context.retrieve_tokens(1).await.into_iter().next();
         self.0
-            .lock_state(true, async |state| state.call_activate(conn, x, y).await)
+            .lock_state(async |state| state.call_activate(conn, x, y, token).await)
             .await;
         Ok(())
     }
@@ -497,7 +438,7 @@ define_members!($, ayatana_members, {
     async fn icon_accessible_desc(&self) -> zbus::fdo::Result<String> {
         Ok(self
             .0
-            .lock_state(false, async |state| state.get_icon_accessible_desc())
+            .lock_state(async |state| state.get_icon_accessible_desc())
             .await)
     }
 
@@ -505,7 +446,7 @@ define_members!($, ayatana_members, {
     async fn attention_accessible_desc(&self) -> zbus::fdo::Result<String> {
         Ok(self
             .0
-            .lock_state(false, async |state| {
+            .lock_state(async |state| {
                 state.get_attention_accessible_desc()
             })
             .await)
@@ -515,7 +456,7 @@ define_members!($, ayatana_members, {
     async fn x_ayatana_label(&self) -> zbus::fdo::Result<String> {
         Ok(self
             .0
-            .lock_state(false, async |state| state.get_x_ayatana_label())
+            .lock_state(async |state| state.get_x_ayatana_label())
             .await)
     }
 
@@ -523,7 +464,7 @@ define_members!($, ayatana_members, {
     async fn x_ayatana_label_guide(&self) -> zbus::fdo::Result<String> {
         Ok(self
             .0
-            .lock_state(false, async |state| state.get_x_ayatana_label_guide())
+            .lock_state(async |state| state.get_x_ayatana_label_guide())
             .await)
     }
 
@@ -531,7 +472,7 @@ define_members!($, ayatana_members, {
     async fn x_ayatana_ordering_index(&self) -> zbus::fdo::Result<u32> {
         Ok(self
             .0
-            .lock_state(false, async |state| state.get_x_ayatana_ordering_index())
+            .lock_state(async |state| state.get_x_ayatana_ordering_index())
             .await)
     }
 
@@ -641,7 +582,7 @@ impl<T: Tray> DbusMenu<T> {
         property_filter: PropertyFilter,
     ) -> zbus::fdo::Result<(u32, Layout)> {
         self.0
-            .lock_state(false, async |state| {
+            .lock_state(async |state| {
                 let tree = state.build_layout(
                     parent_id,
                     if recursion_depth < 0 {
@@ -663,7 +604,7 @@ impl<T: Tray> DbusMenu<T> {
         property_filter: PropertyFilter,
     ) -> zbus::fdo::Result<Vec<(i32, FxHashMap<MenuProperty, OwnedVariant>)>> {
         self.0
-            .lock_state(false, async |state| {
+            .lock_state(async |state| {
                 if ids.is_empty() {
                     Ok(state.get_all_item(&property_filter))
                 } else {
@@ -682,7 +623,7 @@ impl<T: Tray> DbusMenu<T> {
 
     async fn get_property(&self, id: i32, name: MenuProperty) -> zbus::fdo::Result<OwnedVariant> {
         self.0
-            .lock_state(false, async |state| {
+            .lock_state(async |state| {
                 let filter = PropertyFilter {
                     valid: PropertySet::empty() + name,
                     unknown: Default::default(),
@@ -708,10 +649,15 @@ impl<T: Tray> DbusMenu<T> {
         data: OwnedVariant,
         timestamp: u32,
     ) -> zbus::fdo::Result<()> {
+        let token = if event_id == "clicked" {
+            self.0.context.retrieve_tokens(1).await.into_iter().next()
+        } else {
+            None
+        };
         self.0
-            .lock_state(event_id == "clicked", async |state| {
+            .lock_state(async |state| {
                 if !state
-                    .event(conn, true, id, &event_id, data, timestamp)
+                    .event(conn, true, id, &event_id, data, timestamp, token)
                     .await?
                 {
                     return Err(zbus::fdo::Error::InvalidArgs("id not found".into()));
@@ -729,6 +675,16 @@ impl<T: Tray> DbusMenu<T> {
         if events.is_empty() {
             return Err(zbus::fdo::Error::InvalidArgs("Empty events".into()));
         }
+
+        // peer sends a token for every "clicked" event
+        // so we always need to consume that many tokens
+        // regardless of whether the ID is valid
+        let clicked_n = events
+            .iter()
+            .filter(|(_, event, _, _)| event == "clicked")
+            .count();
+        let tokens = self.0.context.retrieve_tokens(clicked_n).await;
+
         if events
             .iter()
             .any(|(id, event, _, _)| *id == 0 && event == "clicked")
@@ -739,16 +695,14 @@ impl<T: Tray> DbusMenu<T> {
         }
 
         let events_len = events.len();
-        // TODO: Consume multiple XDG activation tokens when there are multiple clicked events,
-        // but currently no activation-token sender uses event_group, so the behavior is still unclear.
-        let consume_xdg_token = events.iter().any(|(_, event, _, _)| event == "clicked");
         let not_found_ids = self
             .0
-            .lock_state(consume_xdg_token, async |state| {
+            .lock_state(async |state| {
                 state
                     .event_group(
                         conn,
                         events.into_iter().map(|(id, event, _, _)| (id, event)),
+                        tokens,
                     )
                     .await
             })
@@ -770,7 +724,7 @@ impl<T: Tray> DbusMenu<T> {
     ) -> zbus::fdo::Result<bool> {
         // TODO: run the hook in a separate task
         self.0
-            .lock_state(false, async |state| {
+            .lock_state(async |state| {
                 if state.run_about2show_hook(conn, id).await? {
                     // Always return false
                     // libdubusmenu does not respect the return value
@@ -791,7 +745,7 @@ impl<T: Tray> DbusMenu<T> {
     ) -> zbus::fdo::Result<(Vec<i32>, Vec<i32>)> {
         let not_found_ids = self
             .0
-            .lock_state(false, async |state| -> zbus::fdo::Result<Vec<i32>> {
+            .lock_state(async |state| -> zbus::fdo::Result<Vec<i32>> {
                 let mut not_found_ids = Vec::new();
 
                 for &id in &ids {
@@ -829,7 +783,7 @@ impl<T: Tray> DbusMenu<T> {
     async fn text_direction(&self) -> zbus::fdo::Result<crate::TextDirection> {
         Ok(self
             .0
-            .lock_state(false, async |state| state.get_text_direction())
+            .lock_state(async |state| state.get_text_direction())
             .await)
     }
 
@@ -837,7 +791,7 @@ impl<T: Tray> DbusMenu<T> {
     async fn status(&self) -> zbus::fdo::Result<crate::menu::Status> {
         Ok(self
             .0
-            .lock_state(false, async |state| state.get_status().to_menu_status())
+            .lock_state(async |state| state.get_status().to_menu_status())
             .await)
     }
 
@@ -845,7 +799,7 @@ impl<T: Tray> DbusMenu<T> {
     async fn icon_theme_path(&self) -> zbus::fdo::Result<Vec<String>> {
         Ok(self
             .0
-            .lock_state(false, async |state| {
+            .lock_state(async |state| {
                 let path = state.get_icon_theme_path();
                 if path.is_empty() {
                     vec![]
@@ -872,30 +826,20 @@ impl<T: Tray> DbusMenu<T> {
     ) -> zbus::Result<()>;
 }
 
-/// Tests for the XDG activation token bookkeeping.
+/// Tests for the XDG activation token queue.
 ///
-/// The token attribution rule is:
-///
-/// - A token received while no event is running is queued and belongs to the
-///   next event that consumes a token, as long as it was obtained less than
-///   [`TOKEN_MAX_AGE`] before being dequeued.
-/// - If an event that needs a token did not receive one before it started, a
-///   token arriving afterwards still belongs to it only when it arrives within
-///   [`TOKEN_GRACE_PERIOD`] of the event start, otherwise the event gets no
-///   token and the token is queued for the next one.
-///
-/// The grace period is exercised by directly manipulating the event timestamp,
-/// because a real D-Bus round trip can not reliably land on either side of a
-/// 20ms boundary.
+/// Tokens provided by the host are queued. Events call
+/// [`Context::retrieve_tokens`] to take the tokens they need and wait up to
+/// `xdg_token_timeout` for more. Tokens older than [`TOKEN_MAX_AGE`] are
+/// discarded when they are dequeued.
 #[cfg(all(test, any(feature = "tokio", feature = "zruntime")))]
 mod tests {
-    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     #[cfg(feature = "zruntime")]
     use macro_rules_attribute::apply;
 
-    use super::{Context, StatusNotifierItem, TokenState, TOKEN_MAX_AGE};
+    use super::{Context, StatusNotifierItem};
     #[cfg(feature = "zruntime")]
     use crate::compat::zruntime_test;
     use crate::service::Service;
@@ -910,290 +854,191 @@ mod tests {
         }
     }
 
-    fn service() -> Service<TokenTray> {
-        Service::new(TokenTray)
-    }
-
-    #[test]
-    fn from_env_is_none_outside_event() {
-        assert!(Context::from_env().is_none());
-        assert_eq!(crate::current_xdg_activation_token(), None);
-    }
-
-    #[test]
-    fn token_state_converts_to_option() {
-        assert_eq!(
-            Option::<String>::from(TokenState::Waiting(Instant::now())),
-            None
-        );
-        assert_eq!(
-            Option::<String>::from(TokenState::Ready("token".into())),
-            Some("token".to_owned())
-        );
+    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
+    async fn retrieve_tokens_times_out_with_empty_queue() {
+        let ctx = Context::new(Duration::from_millis(20));
+        let start = Instant::now();
+        assert!(ctx.retrieve_tokens(1).await.is_empty());
+        assert!(start.elapsed() >= Duration::from_millis(10));
     }
 
     #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
     #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
-    async fn current_event_token_before_during_and_after_event() {
-        let service = service();
-        let ctx = service.context.clone();
-        let mut state = service.state.lock().await;
+    async fn retrieve_tokens_zero_returns_immediately() {
+        let ctx = Context::new(Duration::from_secs(10));
+        let _ = ctx
+            .pending_tokens
+            .force_push((Instant::now(), "queued".into()));
 
-        // before: no event is running, so there is no token to report
-        assert_eq!(ctx.current_event_token(), None);
-        assert_eq!(crate::current_xdg_activation_token(), None);
-
-        // during: the token stored by `enter` is visible
-        let (private, public) = ctx
-            .enter(
-                TokenState::Ready("token".into()),
-                &mut state,
-                async |_state| {
-                    (
-                        ctx.current_event_token(),
-                        crate::current_xdg_activation_token(),
-                    )
-                },
-            )
-            .await;
-        assert_eq!(private, Some("token".to_owned()));
-        assert_eq!(public, Some("token".to_owned()));
-
-        // after: the guard cleared it again
-        assert_eq!(ctx.current_event_token(), None);
-        assert_eq!(crate::current_xdg_activation_token(), None);
+        let start = Instant::now();
+        assert!(ctx.retrieve_tokens(0).await.is_empty());
+        assert!(start.elapsed() < Duration::from_secs(1));
+        // The queued token was not consumed.
+        assert_eq!(ctx.retrieve_tokens(1).await, vec!["queued"]);
     }
 
     #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
     #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
-    async fn waiting_event_reports_no_token() {
-        let service = service();
-        let ctx = service.context.clone();
-        let mut state = service.state.lock().await;
+    async fn retrieve_tokens_returns_immediately_when_enough_are_queued() {
+        let ctx = Context::new(Duration::from_secs(10));
+        let _ = ctx
+            .pending_tokens
+            .force_push((Instant::now(), "first".into()));
+        let _ = ctx
+            .pending_tokens
+            .force_push((Instant::now(), "second".into()));
 
-        let (private, public) = ctx
-            .enter(
-                TokenState::Waiting(Instant::now()),
-                &mut state,
-                async |_state| {
-                    (
-                        ctx.current_event_token(),
-                        crate::current_xdg_activation_token(),
-                    )
-                },
-            )
-            .await;
-        assert_eq!(private, None);
-        assert_eq!(public, None);
+        let start = Instant::now();
+        assert_eq!(ctx.retrieve_tokens(2).await, vec!["first", "second"]);
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 
     #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
     #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
-    async fn retrieve_token_is_waiting_when_queue_is_empty() {
-        let ctx = Context::new();
-        let before = Instant::now();
-        match ctx.retrieve_token().await {
-            TokenState::Waiting(timestamp) => assert!(timestamp >= before),
-            other => panic!("expected Waiting, got {other:?}"),
+    async fn retrieve_tokens_returns_exactly_requested_count() {
+        let ctx = Context::new(Duration::ZERO);
+        for token in ["a", "b", "c"] {
+            let _ = ctx
+                .pending_tokens
+                .force_push((Instant::now(), token.into()));
         }
+
+        assert_eq!(ctx.retrieve_tokens(2).await, vec!["a", "b"]);
+        assert_eq!(ctx.retrieve_tokens(1).await, vec!["c"]);
+        assert!(ctx.retrieve_tokens(1).await.is_empty());
     }
 
     #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
     #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
-    async fn retrieve_token_pops_fifo() {
-        let ctx = Context::new();
-        ctx.pending_tokens.push((Instant::now(), "first".into()));
-        ctx.pending_tokens.push((Instant::now(), "second".into()));
+    async fn retrieve_tokens_waits_for_requested_count_until_timeout() {
+        let ctx = Context::new(Duration::from_millis(20));
+        let _ = ctx
+            .pending_tokens
+            .force_push((Instant::now(), "first".into()));
 
-        assert_eq!(
-            ctx.retrieve_token().await,
-            TokenState::Ready("first".into())
-        );
-        assert_eq!(
-            ctx.retrieve_token().await,
-            TokenState::Ready("second".into())
-        );
-        assert!(matches!(ctx.retrieve_token().await, TokenState::Waiting(_)));
+        let start = Instant::now();
+        assert_eq!(ctx.retrieve_tokens(2).await, vec!["first"]);
+        assert!(start.elapsed() >= Duration::from_millis(10));
     }
 
     #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
     #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
-    async fn retrieve_token_discards_expired_token() {
-        let ctx = Context::new();
-        ctx.pending_tokens.push((
-            Instant::now() - TOKEN_MAX_AGE - Duration::from_millis(1),
+    async fn retrieve_tokens_pops_fifo() {
+        let ctx = Context::new(Duration::ZERO);
+        let _ = ctx
+            .pending_tokens
+            .force_push((Instant::now(), "first".into()));
+        let _ = ctx
+            .pending_tokens
+            .force_push((Instant::now(), "second".into()));
+
+        assert_eq!(ctx.retrieve_tokens(1).await, vec!["first"]);
+        assert_eq!(ctx.retrieve_tokens(1).await, vec!["second"]);
+        assert!(ctx.retrieve_tokens(1).await.is_empty());
+    }
+
+    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
+    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
+    async fn retrieve_tokens_discards_expired_token() {
+        let ctx = Context::new(Duration::ZERO);
+        let _ = ctx.pending_tokens.force_push((
+            Instant::now() - super::TOKEN_MAX_AGE - Duration::from_millis(1),
             "stale".into(),
         ));
 
-        assert!(matches!(ctx.retrieve_token().await, TokenState::Waiting(_)));
+        assert!(ctx.retrieve_tokens(1).await.is_empty());
     }
 
     #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
     #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
-    async fn retrieve_token_skips_expired_token_and_returns_fresh_one() {
-        let ctx = Context::new();
-        ctx.pending_tokens.push((
-            Instant::now() - TOKEN_MAX_AGE - Duration::from_millis(1),
+    async fn retrieve_tokens_skips_expired_token_and_returns_fresh_one() {
+        let ctx = Context::new(Duration::ZERO);
+        let _ = ctx.pending_tokens.force_push((
+            Instant::now() - super::TOKEN_MAX_AGE - Duration::from_millis(1),
             "stale".into(),
         ));
-        ctx.pending_tokens.push((Instant::now(), "fresh".into()));
+        let _ = ctx
+            .pending_tokens
+            .force_push((Instant::now(), "fresh".into()));
 
-        assert_eq!(
-            ctx.retrieve_token().await,
-            TokenState::Ready("fresh".into())
-        );
+        assert_eq!(ctx.retrieve_tokens(2).await, vec!["fresh"]);
     }
 
-    /// A token sent before any event is delivered to the next event, and is not
-    /// visible anymore once that event finished.
     #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
     #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn advance_token_is_delivered_to_next_event() {
-        let service = service();
+        let service = Service::new(TokenTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT);
         let sni = StatusNotifierItem::new(service.clone());
         sni.provide_xdg_activation_token("advance".into())
             .await
             .unwrap();
 
-        let seen = service
-            .lock_state(true, async |_state| crate::current_xdg_activation_token())
-            .await;
-        assert_eq!(seen.as_deref(), Some("advance"));
-        assert_eq!(service.context.current_event_token(), None);
+        assert_eq!(service.context.retrieve_tokens(1).await, vec!["advance"]);
     }
 
     #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
     #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
-    async fn event_without_token_reports_none() {
-        let service = service();
-        let seen = service
-            .lock_state(true, async |_state| crate::current_xdg_activation_token())
-            .await;
-        assert_eq!(seen, None);
+    async fn retrieve_tokens_without_token_returns_empty() {
+        let ctx = Context::new(Duration::ZERO);
+        assert!(ctx.retrieve_tokens(1).await.is_empty());
     }
 
-    /// Queued tokens are consumed in order, and tokens older than the maximum
-    /// age are discarded so they do not block newer ones.
     #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
     #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
-    async fn queued_tokens_are_fifo_and_expire() {
-        let service = service();
-        let sni = StatusNotifierItem::new(service.clone());
-        sni.provide_xdg_activation_token("first".into())
-            .await
-            .unwrap();
-        std::thread::sleep(Duration::from_millis(150));
-        sni.provide_xdg_activation_token("second".into())
-            .await
-            .unwrap();
+    async fn queued_tokens_are_fifo_before_expiry() {
+        let ctx = Context::new(Duration::ZERO);
+        let _ = ctx
+            .pending_tokens
+            .force_push((Instant::now(), "first".into()));
+        crate::compat::sleep(Duration::from_millis(150)).await;
+        let _ = ctx
+            .pending_tokens
+            .force_push((Instant::now(), "second".into()));
 
-        let first = service
-            .lock_state(true, async |_state| crate::current_xdg_activation_token())
-            .await;
-        let second = service
-            .lock_state(true, async |_state| crate::current_xdg_activation_token())
-            .await;
-        let third = service
-            .lock_state(true, async |_state| crate::current_xdg_activation_token())
-            .await;
-
-        assert_eq!(first.as_deref(), Some("second"));
-        assert_eq!(second, None);
-        assert_eq!(third, None);
+        assert_eq!(ctx.retrieve_tokens(1).await, vec!["first"]);
+        assert_eq!(ctx.retrieve_tokens(1).await, vec!["second"]);
+        assert!(ctx.retrieve_tokens(1).await.is_empty());
     }
 
-    /// Events that can not open a window must not steal a queued token.
     #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
     #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
-    async fn event_without_window_does_not_consume_token() {
-        let service = service();
+    async fn lock_state_does_not_consume_token() {
+        let service = Service::new(TokenTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT);
         let sni = StatusNotifierItem::new(service.clone());
         sni.provide_xdg_activation_token("keep".into())
             .await
             .unwrap();
 
-        service.lock_state(false, async |_state| ()).await;
+        service.lock_state(async |_state| ()).await;
 
-        let seen = service
-            .lock_state(true, async |_state| crate::current_xdg_activation_token())
-            .await;
-        assert_eq!(seen.as_deref(), Some("keep"));
+        assert_eq!(service.context.retrieve_tokens(1).await, vec!["keep"]);
     }
 
-    /// A token arriving while the event is running belongs to it when it is
-    /// delivered within the grace period.
     #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
     #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
-    async fn late_token_within_grace_belongs_to_running_event() {
-        let service = service();
-        let sni = StatusNotifierItem::new(service.clone());
-        let ctx = service.context.clone();
-        let mut state = service.state.lock().await;
+    async fn token_provided_after_retrieve_timeout_is_queued_for_next_event() {
+        let ctx = Context::new(Duration::from_millis(10));
+        assert!(ctx.retrieve_tokens(1).await.is_empty());
 
-        let observed = ctx
-            .enter(
-                TokenState::Waiting(Instant::now() - Duration::from_millis(5)),
-                &mut state,
-                async move |_state| {
-                    sni.provide_xdg_activation_token("late".into())
-                        .await
-                        .unwrap();
-                    crate::current_xdg_activation_token()
-                },
-            )
-            .await;
-
-        assert_eq!(observed.as_deref(), Some("late"));
-        // consumed by the running event, so nothing is queued for the next one
-        assert!(matches!(ctx.retrieve_token().await, TokenState::Waiting(_)));
+        let _ = ctx
+            .pending_tokens
+            .force_push((Instant::now(), "late".into()));
+        assert_eq!(ctx.retrieve_tokens(1).await, vec!["late"]);
     }
 
-    /// A token arriving after the grace period belongs to the next event, and
-    /// the running event is left without a token.
     #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
     #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
-    async fn late_token_beyond_grace_is_queued_for_next_event() {
-        let service = service();
-        let sni = StatusNotifierItem::new(service.clone());
-        let ctx = service.context.clone();
-        let mut state = service.state.lock().await;
+    async fn tokens_are_appended_not_overwritten() {
+        let ctx = Context::new(Duration::ZERO);
+        let _ = ctx
+            .pending_tokens
+            .force_push((Instant::now(), "first".into()));
+        assert_eq!(ctx.retrieve_tokens(1).await, vec!["first"]);
 
-        let observed = ctx
-            .enter(
-                TokenState::Waiting(Instant::now() - Duration::from_millis(25)),
-                &mut state,
-                async move |_state| {
-                    sni.provide_xdg_activation_token("late".into())
-                        .await
-                        .unwrap();
-                    crate::current_xdg_activation_token()
-                },
-            )
-            .await;
-
-        assert_eq!(observed, None);
-        assert_eq!(ctx.retrieve_token().await, TokenState::Ready("late".into()));
-    }
-
-    /// A token must not overwrite the token of an event that already has one;
-    /// it goes to the next event instead.
-    #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
-    #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
-    async fn token_does_not_override_event_that_already_has_token() {
-        let service = service();
-        let sni = StatusNotifierItem::new(service.clone());
-        let ctx = service.context.clone();
-        ctx.current_event_token
-            .store(Some(Arc::new(TokenState::Ready("first".into()))));
-
-        sni.provide_xdg_activation_token("second".into())
-            .await
-            .unwrap();
-
-        assert_eq!(ctx.current_event_token(), Some("first".to_owned()));
-        assert_eq!(
-            ctx.retrieve_token().await,
-            TokenState::Ready("second".into())
-        );
+        let _ = ctx
+            .pending_tokens
+            .force_push((Instant::now(), "second".into()));
+        assert_eq!(ctx.retrieve_tokens(1).await, vec!["second"]);
     }
 }

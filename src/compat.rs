@@ -37,11 +37,9 @@ mod tokio {
         RUNTIME.block_on(future)
     }
 
-    #[cfg(not(feature = "zruntime"))]
     pub mod mpsc {
         pub use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
     }
-    #[cfg(not(feature = "zruntime"))]
     pub mod oneshot {
         pub use tokio::sync::oneshot::{channel, Receiver, Sender};
     }
@@ -165,9 +163,8 @@ mod both {
 
     use futures_util::future::Either;
 
-    // These are runtime-agnostic, so just use the zrt implementations. Macros in
-    // particular cannot be selected at run time.
-    pub use super::zrt::{mpsc, oneshot, select, task_local};
+    // Macros cannot be selected at run time
+    pub use super::zrt::{select, task_local};
 
     fn tokio_running() -> bool {
         tokio::runtime::Handle::try_current().is_ok()
@@ -281,6 +278,7 @@ mod both {
             }
         }
 
+        // do not use async fn, we need call inner.notified() immediately
         pub fn notified(&self) -> impl Future<Output = ()> + '_ {
             match &self.0 {
                 NotifyInner::Tokio(n) => Either::Left(n.notified()),
@@ -292,6 +290,143 @@ mod both {
             match &self.0 {
                 NotifyInner::Tokio(n) => n.notify_waiters(),
                 NotifyInner::ZRuntime(n) => n.notify_waiters(),
+            }
+        }
+    }
+
+    // Like `Mutex`, the channel backend is chosen at creation time so both ends
+    // use the same primitive. The futures are runtime-agnostic once created.
+    pub mod mpsc {
+        #[derive(Debug)]
+        pub struct SendError<T>(pub T);
+
+        pub fn unbounded_channel<T>() -> (UnboundedSender<T>, UnboundedReceiver<T>) {
+            if super::tokio_running() {
+                let (tx, rx) = super::super::tokio::mpsc::unbounded_channel();
+                (
+                    UnboundedSender(UnboundedSenderInner::Tokio(tx)),
+                    UnboundedReceiver(UnboundedReceiverInner::Tokio(rx)),
+                )
+            } else {
+                let (tx, rx) = super::super::zrt::mpsc::unbounded_channel();
+                (
+                    UnboundedSender(UnboundedSenderInner::ZRuntime(tx)),
+                    UnboundedReceiver(UnboundedReceiverInner::ZRuntime(rx)),
+                )
+            }
+        }
+
+        enum UnboundedSenderInner<T> {
+            Tokio(super::super::tokio::mpsc::UnboundedSender<T>),
+            ZRuntime(super::super::zrt::mpsc::UnboundedSender<T>),
+        }
+
+        pub struct UnboundedSender<T>(UnboundedSenderInner<T>);
+
+        impl<T> UnboundedSender<T> {
+            pub fn send(&self, value: T) -> Result<(), SendError<T>> {
+                match &self.0 {
+                    UnboundedSenderInner::Tokio(tx) => tx.send(value).map_err(|e| SendError(e.0)),
+                    UnboundedSenderInner::ZRuntime(tx) => {
+                        tx.send(value).map_err(|e| SendError(e.into_inner()))
+                    }
+                }
+            }
+
+            pub fn is_closed(&self) -> bool {
+                match &self.0 {
+                    UnboundedSenderInner::Tokio(tx) => tx.is_closed(),
+                    UnboundedSenderInner::ZRuntime(tx) => tx.is_closed(),
+                }
+            }
+        }
+
+        impl<T> Clone for UnboundedSender<T> {
+            fn clone(&self) -> Self {
+                match &self.0 {
+                    UnboundedSenderInner::Tokio(tx) => {
+                        Self(UnboundedSenderInner::Tokio(tx.clone()))
+                    }
+                    UnboundedSenderInner::ZRuntime(tx) => {
+                        Self(UnboundedSenderInner::ZRuntime(tx.clone()))
+                    }
+                }
+            }
+        }
+
+        enum UnboundedReceiverInner<T> {
+            Tokio(super::super::tokio::mpsc::UnboundedReceiver<T>),
+            ZRuntime(super::super::zrt::mpsc::UnboundedReceiver<T>),
+        }
+
+        pub struct UnboundedReceiver<T>(UnboundedReceiverInner<T>);
+
+        impl<T> UnboundedReceiver<T> {
+            pub async fn recv(&mut self) -> Option<T> {
+                match &mut self.0 {
+                    UnboundedReceiverInner::Tokio(rx) => rx.recv().await,
+                    UnboundedReceiverInner::ZRuntime(rx) => rx.recv().await,
+                }
+            }
+        }
+    }
+
+    pub mod oneshot {
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::task::{Context, Poll};
+
+        #[derive(Debug)]
+        pub struct RecvError;
+
+        pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
+            if super::tokio_running() {
+                let (tx, rx) = super::super::tokio::oneshot::channel();
+                (
+                    Sender(SenderInner::Tokio(tx)),
+                    Receiver(ReceiverInner::Tokio(rx)),
+                )
+            } else {
+                let (tx, rx) = super::super::zrt::oneshot::channel();
+                (
+                    Sender(SenderInner::ZRuntime(tx)),
+                    Receiver(ReceiverInner::ZRuntime(rx)),
+                )
+            }
+        }
+
+        enum SenderInner<T> {
+            Tokio(super::super::tokio::oneshot::Sender<T>),
+            ZRuntime(super::super::zrt::oneshot::Sender<T>),
+        }
+
+        pub struct Sender<T>(SenderInner<T>);
+
+        impl<T> Sender<T> {
+            pub fn send(self, t: T) -> Result<(), T> {
+                match self.0 {
+                    SenderInner::Tokio(tx) => tx.send(t),
+                    SenderInner::ZRuntime(tx) => tx.send(t),
+                }
+            }
+        }
+
+        enum ReceiverInner<T> {
+            Tokio(super::super::tokio::oneshot::Receiver<T>),
+            ZRuntime(super::super::zrt::oneshot::Receiver<T>),
+        }
+
+        pub struct Receiver<T>(ReceiverInner<T>);
+
+        impl<T> Future for Receiver<T> {
+            type Output = Result<T, RecvError>;
+
+            fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+                let inner = &mut self.get_mut().0;
+                match inner {
+                    ReceiverInner::Tokio(rx) => Pin::new(rx).poll(cx).map_err(|_| RecvError),
+                    ReceiverInner::ZRuntime(rx) => Pin::new(rx).poll(cx).map_err(|_| RecvError),
+                }
             }
         }
     }

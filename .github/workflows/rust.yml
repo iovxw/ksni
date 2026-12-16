@@ -11,15 +11,9 @@ jobs:
         os: [ubuntu-latest]
         rust: [stable, nightly]
         feature-flags:
-          - '' # zruntime
-          - '--features blocking' # zruntime + blocking
-          - '--features ayatana' # zruntime + ayatana
-          - '--features blocking,ayatana' # zruntime + blocking + ayatana
-          - '--no-default-features --features tokio' # tokio
-          - '--no-default-features --features tokio,ayatana' # tokio + ayatana
-          - '--no-default-features --features tokio,blocking' # tokio + blocking
-          - '--features tokio' # zruntime + tokio
-          - '--features tokio,blocking' # zruntime + tokio + blocking
+          - '' # default features (zruntime)
+          - '--no-default-features --features tokio' # tokio only
+          - '--all-features'
         include:
         # Allow failures on nightly
         - rust: nightly

@@ -14,7 +14,7 @@ license = "Unlicense"
 exclude = ["reference/", "spec/"]
 
 [features]
-default = ["zruntime"]
+default = ["tokio"]
 ayatana = []
 blocking = []
 node = []

@@ -1,5 +1,5 @@
 #[cfg(all(not(feature = "zruntime"), not(feature = "tokio")))]
-compile_error!(r#"Either "tokio" (default) or "zruntime" must be enabled."#);
+compile_error!(r#"Either "zruntime" or "tokio" must be enabled."#);
 
 #[cfg(feature = "tokio")]
 mod tokio {

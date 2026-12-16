@@ -1,28 +1,89 @@
 //! A Rust implementation of the KDE/freedesktop StatusNotifierItem specification
-//!
-//! See the [README.md](https://github.com/iovxw/ksni) for an example
-//!
-//! # Async Runtime
-//!
-//! ksni uses [Tokio] by default, but can be runtime-agnostic by disabling the "tokio" feature and
-//! enabling the "[zruntime]" feature
-//!
+//! 
+//! ## Example
+//! 
+//! ```rust
+//! use ksni::TrayMethods; // provides the spawn method
+//! 
+//! #[derive(Debug)]
+//! struct MyTray {
+//!     checked: bool,
+//! }
+//! 
+//! impl ksni::Tray for MyTray {
+//!     fn id(&self) -> String {
+//!         env!("CARGO_PKG_NAME").into()
+//!     }
+//!     fn icon_name(&self) -> String {
+//!         "help-about".into()
+//!     }
+//!     fn title(&self) -> String {
+//!         if self.checked { "CHECKED!" } else { "MyTray" }.into()
+//!     }
+//!     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+//!         use ksni::menu::*;
+//!         vec![
+//!             CheckmarkItem {
+//!                 label: "Checkable".into(),
+//!                 checked: self.checked,
+//!                 activate: Box::new(|this: &mut Self, _| this.checked = !this.checked),
+//!                 ..Default::default()
+//!             }
+//!             .into(),
+//!             StandardItem {
+//!                 label: "Exit".into(),
+//!                 icon_name: "application-exit".into(),
+//!                 activate: Box::new(|_, _| std::process::exit(0)),
+//!                 ..Default::default()
+//!             }
+//!             .into(),
+//!         ]
+//!     }
+//! }
+//! 
+//! #[tokio::main(flavor = "current_thread")]
+//! async fn main() {
+//!     let tray = MyTray {
+//!         checked: false,
+//!     };
+//!     let handle = tray.spawn().await.unwrap();
+//! 
+//!     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+//!     // We can modify the tray
+//!     handle.update(|tray: &mut MyTray| tray.checked = true).await;
+//!     // Run forever
+//!     std::future::pending().await
+//! }
+//! ```
+//! 
+//! ## Async Runtime
+//! 
+//! ksni is runtime-agnostic by using [zruntime]. However, if you are using [Tokio], you can enable the "tokio" feature to use Tokio instead and avoid zruntime's background thread.
+//! 
 //! ```toml
 //! [dependencies]
-//! ksni = { version = "0.3", default-features = false, features = ["zruntime"] }
+//! ksni = { version = "0.3", features = ["tokio"] }
 //! ```
-//!
-//! # Blocking API
-//!
+//! 
+//! To remove the extra dependencies, completely disable the "zruntime" feature:
+//! 
+//! ```toml
+//! [dependencies]
+//! ksni = { version = "0.3", default-features = false, features = ["tokio"] }
+//! ```
+//! 
+//! [zruntime]: https://docs.rs/zruntime
+//! [Tokio]: https://tokio.rs
+//! 
+//! ## Blocking API
+//! 
 //! Enable the "blocking" feature in Cargo.toml to get a non-async API
-//!
+//! 
 //! ```toml
 //! [dependencies]
 //! ksni = { version = "0.3", features = ["blocking"] }
 //! ```
-//!
-//! [Tokio]: https://tokio.rs
-//! [zruntime]: https://docs.rs/zruntime
+
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 use std::cell::Cell;

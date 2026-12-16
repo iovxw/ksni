@@ -125,15 +125,22 @@ Will create a system tray like this:
 
 ## Async Runtime
 
-ksni uses [Tokio] by default, but can be runtime-agnostic by disabling the "tokio" feature and
-enabling the "[zruntime]" feature.
+ksni is runtime-agnostic by using [zruntime]. However, if you are using [Tokio], you can enable the "tokio" feature to use Tokio instead and avoid zruntime's background thread.
 
 ```toml
 [dependencies]
-ksni = { version = "0.3", default-features = false, features = ["zruntime"] }
+ksni = { version = "0.3", features = ["tokio"] }
+```
+
+To remove the extra dependencies, completely disable the "zruntime" feature:
+
+```toml
+[dependencies]
+ksni = { version = "0.3", default-features = false, features = ["tokio"] }
 ```
 
 [zruntime]: https://docs.rs/zruntime
+[Tokio]: https://tokio.rs
 
 ## Blocking API
 
@@ -143,8 +150,6 @@ Enable the "blocking" feature in Cargo.toml to get a non-async API
 [dependencies]
 ksni = { version = "0.3", features = ["blocking"] }
 ```
-
-[Tokio]: https://tokio.rs
 
 ## Testing
 

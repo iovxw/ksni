@@ -3,8 +3,6 @@
 //! ## Example
 //!
 //! ```rust
-//! use ksni::TrayMethods; // provides the spawn method
-//!
 //! #[derive(Debug)]
 //! struct MyTray {
 //!     checked: bool,
@@ -39,20 +37,6 @@
 //!             .into(),
 //!         ]
 //!     }
-//! }
-//!
-//! #[tokio::main(flavor = "current_thread")]
-//! async fn main() {
-//!     let tray = MyTray {
-//!         checked: false,
-//!     };
-//!     let handle = tray.spawn().await.unwrap();
-//!
-//!     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-//!     // We can modify the tray
-//!     handle.update(|tray: &mut MyTray| tray.checked = true).await;
-//!     // Run forever
-//!     std::future::pending().await
 //! }
 //! ```
 //!

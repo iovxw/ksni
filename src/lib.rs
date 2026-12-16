@@ -42,22 +42,22 @@
 //!
 //! ## Async Runtime
 //!
-//! ksni is runtime-agnostic by using [zruntime]. However, if you are using [Tokio], you can enable the "tokio" feature to use Tokio instead and avoid zruntime's background thread.
+//! ksni uses [Tokio] by default, but can be runtime-agnostic by enabling the "[zruntime]" feature, which runtime to use is then determined at runtime.
 //!
 //! ```toml
 //! [dependencies]
-//! ksni = { version = "0.3", features = ["tokio"] }
+//! ksni = { version = "0.3", features = ["zruntime"] }
 //! ```
 //!
-//! To remove the extra dependencies, completely disable the "zruntime" feature:
+//! If you don't use Tokio at all, disable the default features to remove the dependencies.
 //!
 //! ```toml
 //! [dependencies]
-//! ksni = { version = "0.3", default-features = false, features = ["tokio"] }
+//! ksni = { version = "0.3", default-features = false, features = ["zruntime"] }
 //! ```
 //!
-//! [zruntime]: https://docs.rs/zruntime
 //! [Tokio]: https://tokio.rs
+//! [zruntime]: https://docs.rs/zruntime
 //!
 //! ## Blocking API
 //!

@@ -11,8 +11,8 @@ jobs:
         os: [ubuntu-latest]
         rust: [stable, nightly]
         feature-flags:
-          - '' # default features (zruntime)
-          - '--no-default-features --features tokio' # tokio only
+          - '' # default features (tokio)
+          - '--no-default-features --features zruntime' # zruntime only
           - '--all-features'
         include:
         # Allow failures on nightly

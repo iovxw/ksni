@@ -10,7 +10,6 @@ BREAKING CHANGES
 
 ## Changed
 - zbus 6
-- Default runtime switched to zruntime
 - The two runtimes, `tokio` and `zruntime` can now be enabled together and are selected automatically at runtime:
   - Tokio when tokio is running, otherwise zruntime
 - Event callbacks now receive the XDG activation token directly as an `Option<String>` parameter:

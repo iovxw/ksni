@@ -1,15 +1,15 @@
 //! A Rust implementation of the KDE/freedesktop StatusNotifierItem specification
-//! 
+//!
 //! ## Example
-//! 
+//!
 //! ```rust
 //! use ksni::TrayMethods; // provides the spawn method
-//! 
+//!
 //! #[derive(Debug)]
 //! struct MyTray {
 //!     checked: bool,
 //! }
-//! 
+//!
 //! impl ksni::Tray for MyTray {
 //!     fn id(&self) -> String {
 //!         env!("CARGO_PKG_NAME").into()
@@ -40,14 +40,14 @@
 //!         ]
 //!     }
 //! }
-//! 
+//!
 //! #[tokio::main(flavor = "current_thread")]
 //! async fn main() {
 //!     let tray = MyTray {
 //!         checked: false,
 //!     };
 //!     let handle = tray.spawn().await.unwrap();
-//! 
+//!
 //!     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
 //!     // We can modify the tray
 //!     handle.update(|tray: &mut MyTray| tray.checked = true).await;
@@ -55,30 +55,30 @@
 //!     std::future::pending().await
 //! }
 //! ```
-//! 
+//!
 //! ## Async Runtime
-//! 
+//!
 //! ksni is runtime-agnostic by using [zruntime]. However, if you are using [Tokio], you can enable the "tokio" feature to use Tokio instead and avoid zruntime's background thread.
-//! 
+//!
 //! ```toml
 //! [dependencies]
 //! ksni = { version = "0.3", features = ["tokio"] }
 //! ```
-//! 
+//!
 //! To remove the extra dependencies, completely disable the "zruntime" feature:
-//! 
+//!
 //! ```toml
 //! [dependencies]
 //! ksni = { version = "0.3", default-features = false, features = ["tokio"] }
 //! ```
-//! 
+//!
 //! [zruntime]: https://docs.rs/zruntime
 //! [Tokio]: https://tokio.rs
-//! 
+//!
 //! ## Blocking API
-//! 
+//!
 //! Enable the "blocking" feature in Cargo.toml to get a non-async API
-//! 
+//!
 //! ```toml
 //! [dependencies]
 //! ksni = { version = "0.3", features = ["blocking"] }

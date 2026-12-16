@@ -63,11 +63,14 @@ pub enum Node<T> {
         /// Callback invoked when the item is activated.
         ///
         /// The callback receives a mutable reference to the [`Tray`] that
-        /// owns this menu.  Keep the handler lightweight — offload blocking
-        /// work to a channel or a spawned task.
+        /// owns this menu and the optional [XDG activation token] for the
+        /// click. Keep the handler lightweight — offload blocking work to a
+        /// channel or a spawned task.
+        ///
+        /// [XDG activation token]: https://wayland.app/protocols/xdg-activation-v1
         ///
         /// [`Tray`]: crate::Tray
-        activate: Arc<dyn Fn(&mut T) + Send + Sync>,
+        activate: Arc<dyn Fn(&mut T, Option<String>) + Send + Sync>,
     },
     /// A visual separator
     Separator,
@@ -110,7 +113,7 @@ pub enum Node<T> {
         /// Callback invoked when the item is activated.
         ///
         /// See [`Standard::activate`](Node::Standard::activate).
-        activate: Arc<dyn Fn(&mut T) + Send + Sync>,
+        activate: Arc<dyn Fn(&mut T, Option<String>) + Send + Sync>,
     },
     /// An item that opens a sub‑menu
     Submenu {
@@ -156,11 +159,14 @@ pub enum Node<T> {
         /// Callback invoked when an item is selected.
         ///
         /// The first argument is a mutable reference to the [`Tray`] that
-        /// owns this menu.  The second argument is the index of the clicked
-        /// radio item.
+        /// owns this menu. The second argument is the index of the clicked
+        /// radio item. The third is the optional [XDG activation token] for
+        /// the click.
+        ///
+        /// [XDG activation token]: https://wayland.app/protocols/xdg-activation-v1
         ///
         /// [`Tray`]: crate::Tray
-        select: Arc<dyn Fn(&mut T, usize) + Send + Sync>,
+        select: Arc<dyn Fn(&mut T, usize, Option<String>) + Send + Sync>,
         /// List of radio items.
         options: Vec<RadioItem>,
     },
@@ -188,7 +194,7 @@ impl<T: 'static> From<Node<T>> for MenuItem<T> {
                 icon_data,
                 shortcut,
                 disposition,
-                activate: Box::new(move |this| activate(this)),
+                activate: Box::new(move |this, token| activate(this, token)),
             }
             .into(),
             Node::Separator => MenuItem::Separator,
@@ -213,7 +219,7 @@ impl<T: 'static> From<Node<T>> for MenuItem<T> {
                 icon_data,
                 shortcut,
                 disposition,
-                activate: Box::new(move |this| activate(this)),
+                activate: Box::new(move |this, token| activate(this, token)),
             }
             .into(),
             Node::Submenu {
@@ -248,7 +254,7 @@ impl<T: 'static> From<Node<T>> for MenuItem<T> {
                 options,
             } => RadioGroup {
                 selected,
-                select: Box::new(move |this, index| select(this, index)),
+                select: Box::new(move |this, index, token| select(this, index, token)),
                 options,
             }
             .into(),

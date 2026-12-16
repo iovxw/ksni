@@ -208,7 +208,7 @@ impl<T> Clone for Service<T> {
 }
 
 impl<T: Tray> Service<T> {
-    pub fn new(tray: T) -> Self {
+    pub fn new(tray: T, xdg_token_timeout: std::time::Duration) -> Self {
         let flat_menu = menu::menu_flatten(T::menu(&tray));
         let mut ids = Vec::with_capacity(flat_menu.len());
         let mut next_item_id: i32 = 1;
@@ -244,24 +244,16 @@ impl<T: Tray> Service<T> {
                 prop_monitor,
                 revision: 0,
             })),
-            context: Context::new(),
+            context: Context::new(xdg_token_timeout),
         }
     }
 
-    /// If `may_open_window`, will consume a XDG Activation Token.
-    /// This function should only be called once in one event
-    pub async fn lock_state<F, R>(&self, may_open_window: bool, f: F) -> R
+    pub async fn lock_state<F, R>(&self, f: F) -> R
     where
         F: AsyncFnOnce(&mut State<T>) -> R,
     {
-        if may_open_window {
-            let token = self.context.retrieve_token().await;
-            let mut state = self.state.lock().await;
-            self.context.enter(token, &mut state, f).await
-        } else {
-            let mut state = self.state.lock().await;
-            f(&mut state).await
-        }
+        let mut state = self.state.lock().await;
+        f(&mut state).await
     }
 }
 
@@ -655,6 +647,7 @@ impl<T: Tray> State<T> {
     }
 
     /// Return `false` if item not found
+    #[allow(clippy::too_many_arguments)]
     pub async fn event(
         &mut self,
         conn: &Connection,
@@ -663,6 +656,7 @@ impl<T: Tray> State<T> {
         event_id: &str,
         _data: OwnedVariant,
         _timestamp: u32,
+        token: Option<String>,
     ) -> zbus::fdo::Result<bool> {
         let Some(entry) = self.menu.get(&id) else {
             return Ok(false);
@@ -674,7 +668,7 @@ impl<T: Tray> State<T> {
                 ));
             }
             "clicked" => {
-                (entry.item.on_clicked)(&mut self.tray);
+                (entry.item.on_clicked)(&mut self.tray, token);
                 if do_update {
                     self.update(&conn).await?;
                 }
@@ -688,12 +682,14 @@ impl<T: Tray> State<T> {
         &mut self,
         conn: &Connection,
         events: I,
+        tokens: Vec<String>,
     ) -> zbus::fdo::Result<Vec<i32>>
     where
         I: IntoIterator<Item = (i32, String)>,
     {
         let mut not_found_ids = Vec::new();
         let mut changed = false;
+        let mut tokens = tokens.into_iter();
 
         for (id, event) in events {
             let Some(entry) = self.menu.get(&id) else {
@@ -703,7 +699,7 @@ impl<T: Tray> State<T> {
 
             match event.as_str() {
                 "clicked" => {
-                    (entry.item.on_clicked)(&mut self.tray);
+                    (entry.item.on_clicked)(&mut self.tray, tokens.next());
                     changed = true;
                 }
                 _ => {}
@@ -742,13 +738,25 @@ impl<T: Tray> State<T> {
         }
     }
 
-    pub async fn call_activate(&mut self, conn: &Connection, x: i32, y: i32) {
-        self.tray.activate(x, y);
+    pub async fn call_activate(
+        &mut self,
+        conn: &Connection,
+        x: i32,
+        y: i32,
+        token: Option<String>,
+    ) {
+        self.tray.activate(x, y, token);
         let _ = self.update(conn).await;
     }
 
-    pub async fn call_secondary_activate(&mut self, conn: &Connection, x: i32, y: i32) {
-        self.tray.secondary_activate(x, y);
+    pub async fn call_secondary_activate(
+        &mut self,
+        conn: &Connection,
+        x: i32,
+        y: i32,
+        token: Option<String>,
+    ) {
+        self.tray.secondary_activate(x, y, token);
         let _ = self.update(conn).await;
     }
 
@@ -757,8 +765,9 @@ impl<T: Tray> State<T> {
         conn: &Connection,
         delta: i32,
         orientation: crate::Orientation,
+        token: Option<String>,
     ) {
-        self.tray.scroll(delta, orientation);
+        self.tray.scroll(delta, orientation, token);
         let _ = self.update(conn).await;
     }
 }
@@ -988,7 +997,7 @@ mod tests {
 
     #[test]
     fn menu_ids_start_at_zero_and_are_contiguous() {
-        let service = Service::new(TestTray).state;
+        let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
         let service = blocking_lock_service(&service);
         let len = service.menu.len() as i32;
 
@@ -1008,7 +1017,7 @@ mod tests {
 
     #[test]
     fn get_all_item_returns_sorted_real_ids() {
-        let service = Service::new(TestTray).state;
+        let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
         let service = blocking_lock_service(&service);
 
         let all = service.get_all_item(&PropertyFilter::default());
@@ -1084,7 +1093,7 @@ mod tests {
 
     #[test]
     fn diff_submenu_insert_only_marks_the_submenu_as_changed() {
-        let service = Service::new(InsertTray::default()).state;
+        let service = Service::new(InsertTray::default(), crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
         let service = blocking_lock_service(&service);
         let old_root_children = service.menu.get(&0).unwrap().children.clone();
         let submenu_id = old_root_children[0];
@@ -1156,7 +1165,11 @@ mod tests {
 
     #[test]
     fn diff_empty_submenu_keeps_its_id_when_filled_or_emptied() {
-        let service = Service::new(EmptySubmenuTray::default()).state;
+        let service = Service::new(
+            EmptySubmenuTray::default(),
+            crate::DEFAULT_XDG_TOKEN_TIMEOUT,
+        )
+        .state;
         let service = blocking_lock_service(&service);
         let root_children = service.menu.get(&0).unwrap().children.clone();
         let submenu_id = root_children[0];
@@ -1180,7 +1193,11 @@ mod tests {
 
         drop(service);
 
-        let service = Service::new(EmptySubmenuTray { filled: true }).state;
+        let service = Service::new(
+            EmptySubmenuTray { filled: true },
+            crate::DEFAULT_XDG_TOKEN_TIMEOUT,
+        )
+        .state;
         let service = blocking_lock_service(&service);
         let submenu_id = service.menu.get(&0).unwrap().children[0];
         let child_id = service.menu.get(&submenu_id).unwrap().children[0];
@@ -1200,7 +1217,7 @@ mod tests {
 
     #[test]
     fn diff_property_change_does_not_touch_the_layout() {
-        let service = Service::new(TestTray).state;
+        let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
         let service = blocking_lock_service(&service);
 
         let mut items: Vec<crate::MenuItem<TestTray>> = TestTray.menu();
@@ -1222,7 +1239,7 @@ mod tests {
 
     #[test]
     fn diff_property_change_at_start_keeps_ids() {
-        let service = Service::new(TestTray).state;
+        let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
         let service = blocking_lock_service(&service);
         let old_children = service.menu.get(&0).unwrap().children.clone();
 
@@ -1270,9 +1287,12 @@ mod tests {
             }
         }
 
-        let service = Service::new(FlatTray {
-            labels: vec!["a", "b", "c", "d"],
-        })
+        let service = Service::new(
+            FlatTray {
+                labels: vec!["a", "b", "c", "d"],
+            },
+            crate::DEFAULT_XDG_TOKEN_TIMEOUT,
+        )
         .state;
         let service = blocking_lock_service(&service);
         let old_children = service.menu.get(&0).unwrap().children.clone();
@@ -1294,7 +1314,7 @@ mod tests {
 
     #[test]
     fn diff_unchanged_menu_is_noop() {
-        let service = Service::new(TestTray).state;
+        let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
         let service = blocking_lock_service(&service);
 
         let new_flat = crate::menu::menu_flatten(TestTray.menu());
@@ -1384,7 +1404,7 @@ mod tests {
         old: &[ListEntry],
         new: &[ListEntry],
     ) -> (super::MenuDiff<ListTray>, Vec<i32>, i32, i32) {
-        let service = Service::new(ListTray::new(old)).state;
+        let service = Service::new(ListTray::new(old), crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
         let service = blocking_lock_service(&service);
         let old_children = service.menu.get(&0).unwrap().children.clone();
         let base = service.next_item_id;
@@ -1539,7 +1559,7 @@ mod tests {
 
     #[test]
     fn build_layout_with_zero_recursion_keeps_children_hidden() {
-        let service = Service::new(TestTray).state;
+        let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
         let service = blocking_lock_service(&service);
 
         let layout = service
@@ -1830,7 +1850,7 @@ mod tests {
             }
         }
 
-        let service = Service::new(ComplexTray).state;
+        let service = Service::new(ComplexTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
         let service = blocking_lock_service(&service);
 
         let layout = service
@@ -2237,7 +2257,7 @@ mod tests {
             }
         }
 
-        let service = Service::new(DeepTray).state;
+        let service = Service::new(DeepTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
         let service = blocking_lock_service(&service);
 
         let mut layout = service
@@ -2262,7 +2282,7 @@ mod tests {
 
     #[test]
     fn build_layout_respects_positive_recursion_depth() {
-        let service = Service::new(TestTray).state;
+        let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
         let service = blocking_lock_service(&service);
 
         let layout = service
@@ -2290,7 +2310,7 @@ mod tests {
 
     #[test]
     fn build_layout_without_recursion_limit_includes_full_subtree_in_order() {
-        let service = Service::new(TestTray).state;
+        let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
         let service = blocking_lock_service(&service);
 
         let layout = service
@@ -2339,7 +2359,7 @@ mod tests {
 
     #[test]
     fn build_layout_for_submenu_parent_returns_its_subtree() {
-        let service = Service::new(TestTray).state;
+        let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
         let service = blocking_lock_service(&service);
 
         let root_layout = service
@@ -2385,7 +2405,7 @@ mod tests {
 
     #[test]
     fn build_layout_returns_none_for_unknown_parent_id() {
-        let service = Service::new(TestTray).state;
+        let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
         let service = blocking_lock_service(&service);
 
         assert!(service
@@ -2395,7 +2415,7 @@ mod tests {
 
     #[test]
     fn build_layout_preserves_children_display_when_properties_are_filtered() {
-        let service = Service::new(TestTray).state;
+        let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
         let service = blocking_lock_service(&service);
 
         let layout = service
@@ -2427,7 +2447,7 @@ mod tests {
 
     #[test]
     fn build_layout_excludes_children_display_when_not_in_filter() {
-        let service = Service::new(TestTray).state;
+        let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
         let service = blocking_lock_service(&service);
 
         let layout = service
@@ -2448,7 +2468,7 @@ mod tests {
 
     #[test]
     fn get_menu_item_returns_none_for_unknown_id() {
-        let service = Service::new(TestTray).state;
+        let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
         let service = blocking_lock_service(&service);
 
         assert!(service
@@ -2458,7 +2478,7 @@ mod tests {
 
     #[test]
     fn get_menu_item_with_empty_filter_returns_all_properties() {
-        let service = Service::new(TestTray).state;
+        let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
         let service = blocking_lock_service(&service);
 
         let root_layout = service
@@ -2486,7 +2506,7 @@ mod tests {
 
     #[test]
     fn get_menu_item_filter_excludes_unspecified_properties() {
-        let service = Service::new(TestTray).state;
+        let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
         let service = blocking_lock_service(&service);
 
         let root_layout = service
@@ -2511,7 +2531,7 @@ mod tests {
 
     #[test]
     fn get_menu_item_includes_children_display_when_in_filter() {
-        let service = Service::new(TestTray).state;
+        let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
         let service = blocking_lock_service(&service);
 
         let root_layout = service
@@ -2539,7 +2559,7 @@ mod tests {
 
     #[test]
     fn get_menu_item_leaf_item_never_has_children_display() {
-        let service = Service::new(TestTray).state;
+        let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
         let service = blocking_lock_service(&service);
 
         let root_layout = service
@@ -2561,12 +2581,20 @@ mod tests {
     #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
     #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn assert_root_menu_clicked_returns_invalid_args() {
-        let service = Service::new(TestTray).state;
+        let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
         let conn = zbus::Connection::session().await.unwrap();
         let mut service = service.lock().await;
 
         let err = service
-            .event(&conn, false, 0, "clicked", OwnedVariant::from(0_u8), 0)
+            .event(
+                &conn,
+                false,
+                0,
+                "clicked",
+                OwnedVariant::from(0_u8),
+                0,
+                None,
+            )
             .await
             .expect_err("root menu clicked should return InvalidArgs");
 
@@ -2578,7 +2606,7 @@ mod tests {
     #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
     #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn run_about2show_hook_valid_non_root_returns_true() {
-        let service = Service::new(TestTray).state;
+        let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
         let conn = zbus::Connection::session().await.unwrap();
         let mut service = service.lock().await;
 
@@ -2595,7 +2623,7 @@ mod tests {
     #[cfg_attr(all(feature = "tokio", not(feature = "zruntime")), tokio::test)]
     #[cfg_attr(feature = "zruntime", apply(zruntime_test))]
     async fn run_about2show_hook_invalid_id_returns_false() {
-        let service = Service::new(TestTray).state;
+        let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
         let conn = zbus::Connection::session().await.unwrap();
         let mut service = service.lock().await;
 

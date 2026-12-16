@@ -1,15 +1,28 @@
-# Unreleased
+# v0.4.0
+
+BREAKING CHANGES
+
+## Removed
+- `current_xdg_activation_token()`
+  - Token now passed as a parameter.
 
 ## Changed
 - zbus 6
 - The `async-io` feature has been replaced by `zruntime`, which is the new default runtime used by zbus
 - `tokio` and `zruntime` can now be enabled at the same time, selected at runtime:
   - Tokio when tokio is running, otherwise zruntime
-- Menu layout updates are now incremental: unchanged menu items keep their IDs, and `LayoutUpdated` is emitted for each parent whose children changed instead of invalidating the whole menu
-  - The old behavior was a workaround for some broken hosts, they are fixed now.
+- Event callbacks now receive the XDG activation token directly as an `Option<String>` parameter:
+  - `Tray::activate`, `Tray::secondary_activate` and `Tray::scroll`
+  - `StandardItem::activate`, `CheckmarkItem::activate` and `RadioGroup::select`
+- Event callbacks now wait for the XDG token before running
+  - The wait can be limited by `xdg_token_timeout`
+- Protocol: Minimal menu layout updates
+  - `LayoutUpdated` is emitted for each submenu instead of the whole menu
+  - The old behavior was a workaround for some broken hosts, they are fixed now
 
 ## Added
 - `accessible_desc` on `StandardItem`, `CheckmarkItem` and `SubMenu`, so screen readers can describe an item beyond its label
+- `xdg_token_timeout` on `TrayMethods` and `TrayServiceBuilder` (async and blocking) to configure how long event callbacks wait for an XDG activation token. Defaults to 20ms.
 
 ## Fixed
 - Empty submenus now set `children-display = "submenu"`

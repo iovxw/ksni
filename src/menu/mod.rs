@@ -139,6 +139,12 @@ pub struct StandardItem<T> {
     /// owns this menu. Any changes you make to it inside the callback are
     /// propagated back to the menu after this callback returns.
     ///
+    /// The second parameter is the [XDG activation token] provided by the host
+    /// for this click, if any. The service waits up to the timeout configured by
+    /// [`crate::TrayMethods::xdg_token_timeout`] for it.
+    ///
+    /// [XDG activation token]: https://wayland.app/protocols/xdg-activation-v1
+    ///
     /// The primary purpose of this callback is to notify your application
     /// that the user activated this menu item, so avoid blocking operations
     /// here or the menu will freeze. Hand off work to your main application
@@ -149,7 +155,7 @@ pub struct StandardItem<T> {
     /// See the [examples/realworld.rs] for typical usage patterns.
     ///
     /// [examples/realworld.rs]: https://github.com/iovxw/ksni/blob/master/examples/realworld.rs
-    pub activate: Box<dyn Fn(&mut T) + Send>,
+    pub activate: Box<dyn Fn(&mut T, Option<String>) + Send>,
 }
 
 impl<T> fmt::Debug for StandardItem<T> {
@@ -182,7 +188,7 @@ impl<T> Default for StandardItem<T> {
             icon_data: Vec::default(),
             shortcut: Vec::default(),
             disposition: Disposition::Normal,
-            activate: Box::new(|_this| {}),
+            activate: Box::new(|_this, _| {}),
         }
     }
 }
@@ -302,7 +308,7 @@ impl<T> From<SubMenu<T>> for RawMenuItem<T> {
             shortcut: item.shortcut,
             disposition: item.disposition,
             is_submenu: true,
-            on_clicked: Box::new(move |_this: &mut T| Default::default()),
+            on_clicked: Box::new(move |_this: &mut T, _| Default::default()),
             ..Default::default()
         }
     }
@@ -350,6 +356,12 @@ pub struct CheckmarkItem<T> {
     /// owns this menu. Any changes you make to it inside the callback are
     /// propagated back to the menu after this callback returns.
     ///
+    /// The second parameter is the [XDG activation token] provided by the host
+    /// for this click, if any. The service waits up to the timeout configured by
+    /// [`crate::TrayMethods::xdg_token_timeout`] for it.
+    ///
+    /// [XDG activation token]: https://wayland.app/protocols/xdg-activation-v1
+    ///
     /// The primary purpose of this callback is to notify your application
     /// that the user activated this menu item, so avoid blocking operations
     /// here or the menu will freeze. Hand off work to your main application
@@ -369,7 +381,7 @@ pub struct CheckmarkItem<T> {
     ///             ksni::menu::CheckmarkItem {
     ///                 label: "Check me".into(),
     ///                 checked: self.checked,
-    ///                 activate: Box::new(|tray: &mut Self| {
+    ///                 activate: Box::new(|tray: &mut Self, _| {
     ///                     tray.checked = !tray.checked;
     ///                 }),
     ///                 ..Default::default()
@@ -379,7 +391,7 @@ pub struct CheckmarkItem<T> {
     ///     }
     /// }
     /// ```
-    pub activate: Box<dyn Fn(&mut T) + Send>,
+    pub activate: Box<dyn Fn(&mut T, Option<String>) + Send>,
 }
 
 impl<T> fmt::Debug for CheckmarkItem<T> {
@@ -414,7 +426,7 @@ impl<T> Default for CheckmarkItem<T> {
             icon_data: Vec::default(),
             shortcut: Vec::default(),
             disposition: Disposition::Normal,
-            activate: Box::new(|_this| {}),
+            activate: Box::new(|_this, _| {}),
         }
     }
 }
@@ -461,6 +473,12 @@ pub struct RadioGroup<T> {
     ///
     /// The second parameter is the index of the user clicked radio item.
     ///
+    /// The third parameter is the [XDG activation token] provided by the host
+    /// for this click, if any. The service waits up to the timeout configured by
+    /// [`crate::TrayMethods::xdg_token_timeout`] for it.
+    ///
+    /// [XDG activation token]: https://wayland.app/protocols/xdg-activation-v1
+    ///
     /// The primary purpose of this callback is to notify your application
     /// that the user activated this menu item, so avoid blocking operations
     /// here or the menu will freeze. Hand off work to your main application
@@ -479,7 +497,7 @@ pub struct RadioGroup<T> {
     ///         vec![
     ///             ksni::menu::RadioGroup {
     ///                 selected: self.selected,
-    ///                 select: Box::new(|tray: &mut Self, index: usize| {
+    ///                 select: Box::new(|tray: &mut Self, index: usize, _| {
     ///                     tray.selected = index;
     ///                 }),
     ///                 options: vec![
@@ -494,7 +512,7 @@ pub struct RadioGroup<T> {
     ///     }
     /// }
     /// ```
-    pub select: Box<dyn Fn(&mut T, usize) + Send>,
+    pub select: Box<dyn Fn(&mut T, usize, Option<String>) + Send>,
     /// List of radio items
     pub options: Vec<RadioItem>,
 }
@@ -516,7 +534,7 @@ impl<T> Default for RadioGroup<T> {
     fn default() -> Self {
         Self {
             selected: 0,
-            select: Box::new(|_, _| {}),
+            select: Box::new(|_, _, _| {}),
             options: Default::default(),
         }
     }
@@ -620,7 +638,7 @@ pub(crate) struct RawMenuItem<T> {
     /// Whether this item is a submenu, even if it has no children yet.
     is_submenu: bool,
     /// Callback invoked when the item is clicked.
-    pub on_clicked: Box<dyn Fn(&mut T) + Send>,
+    pub on_clicked: Box<dyn Fn(&mut T, Option<String>) + Send>,
 }
 
 #[repr(u16)]
@@ -1144,7 +1162,7 @@ impl<T> Default for RawMenuItem<T> {
             disposition: Disposition::Normal,
             is_submenu: false,
             //submenu: Vec::default(),
-            on_clicked: Box::new(|_this: &mut T| Default::default()),
+            on_clicked: Box::new(|_this: &mut T, _| Default::default()),
         }
     }
 }
@@ -1336,8 +1354,8 @@ pub(crate) fn menu_flatten<T: 'static>(
                                 ToggleState::Off
                             },
                             disposition: option.disposition,
-                            on_clicked: Box::new(move |this: &mut T| {
-                                (on_selected.lock().unwrap())(this, idx);
+                            on_clicked: Box::new(move |this: &mut T, token| {
+                                (on_selected.lock().unwrap())(this, idx, token);
                             }),
                             ..Default::default()
                         };
@@ -1390,12 +1408,6 @@ mod test {
                 .get(&MenuProperty::AccessibleDesc)
                 .map(|v| String::try_from(v.try_clone().unwrap()).unwrap())
         };
-        let updated_desc = |props: &FxHashMap<MenuProperty, OwnedVariant>| {
-            props
-                .get(&MenuProperty::AccessibleDesc)
-                .map(|v| String::try_from(v.try_clone().unwrap()).unwrap())
-        };
-
         // Empty (the default) sends nothing, so existing menus are unchanged.
         assert_eq!(desc(&raw("").to_dbus_map(&PropertyFilter::default())), None);
         let props = raw("Opens the window").to_dbus_map(&PropertyFilter::default());
@@ -1408,7 +1420,7 @@ mod test {
 
         // Changing it is reported as an update; clearing it as a removal.
         let (updated, removed) = raw("a").diff(&raw("b")).expect("changed");
-        assert_eq!(updated_desc(&updated).as_deref(), Some("b"));
+        assert_eq!(desc(&updated).as_deref(), Some("b"));
         assert!(removed.is_empty());
         let (updated, removed) = raw("a").diff(&raw("")).expect("cleared");
         assert!(updated.is_empty());

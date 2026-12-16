@@ -76,13 +76,13 @@ impl ksni::Tray for AyatanaTray {
             StandardItem {
                 label: "Reset label".into(),
                 icon_name: "edit-undo".into(),
-                activate: Box::new(|tray: &mut Self| tray.percent = 0),
+                activate: Box::new(|tray: &mut Self, _| tray.percent = 0),
                 ..Default::default()
             }
             .into(),
             StandardItem {
                 label: "Set label to 99%".into(),
-                activate: Box::new(|tray: &mut Self| tray.percent = 99),
+                activate: Box::new(|tray: &mut Self, _| tray.percent = 99),
                 ..Default::default()
             }
             .into(),
@@ -90,7 +90,7 @@ impl ksni::Tray for AyatanaTray {
             StandardItem {
                 label: "Exit".into(),
                 icon_name: "application-exit".into(),
-                activate: Box::new(|_| std::process::exit(0)),
+                activate: Box::new(|_, _| std::process::exit(0)),
                 ..Default::default()
             }
             .into(),

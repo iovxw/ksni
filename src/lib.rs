@@ -27,6 +27,7 @@
 
 use std::cell::Cell;
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 #[cfg(feature = "blocking")]
 #[cfg_attr(docsrs, doc(cfg(feature = "blocking")))]
@@ -47,26 +48,7 @@ task_local! {
     pub(crate) static NO_ABOUT_TO_SHOW: Cell<bool>;
 }
 
-/// Returns the [XDG activation token] associated with the current event.
-///
-/// On Wayland an application may only bring its own window to the front
-/// with such a token. Pass it to the toolkit (e.g. GTK's
-/// `gtk_window_set_startup_id`) before presenting the window.
-///
-/// The host usually provides a token to [`Tray::activate`], [`Tray::secondary_activate`]
-/// and [`MenuItem`] click events, within which this function returns the token, elsewhere
-/// it returns `None`.
-///
-/// Note: the delivery of the token and the triggering of the tray event are not
-/// ordered. The token may arrive at the same time as or slightly after the
-/// current event (e.g. under KDE), or never, so callers should retry
-/// (e.g. wait 1ms and call this again).
-///
-/// [XDG activation token]: https://wayland.app/protocols/xdg-activation-v1
-pub fn current_xdg_activation_token() -> Option<String> {
-    let ctx = dbus_interface::Context::from_env()?;
-    ctx.current_event_token()
-}
+pub(crate) const DEFAULT_XDG_TOKEN_TIMEOUT: Duration = Duration::from_millis(20);
 
 /// A system tray, implement this to create your tray
 pub trait Tray: Sized + Send + 'static {
@@ -101,7 +83,14 @@ pub trait Tray: Sized + Send + 'static {
     ///
     /// the x and y parameters are in screen coordinates and is to be considered
     /// an hint to the item where to show eventual windows (if any).
-    fn activate(&mut self, _x: i32, _y: i32) {}
+    ///
+    /// `xdg_token` is the [XDG activation token] provided by the host for this
+    /// event, if any. On Wayland it is required to bring a window to the front;
+    /// pass it to the toolkit before presenting the window. The service waits up
+    /// to the timeout configured by [`TrayMethods::xdg_token_timeout`] for it.
+    ///
+    /// [XDG activation token]: https://wayland.app/protocols/xdg-activation-v1
+    fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {}
 
     /// Is to be considered a secondary and less important form of activation
     /// compared to Activate.
@@ -112,7 +101,12 @@ pub trait Tray: Sized + Send + 'static {
     ///
     /// the x and y parameters are in screen coordinates and is to be considered
     /// an hint to the item where to show eventual windows (if any).
-    fn secondary_activate(&mut self, _x: i32, _y: i32) {}
+    ///
+    /// `xdg_token` is the [XDG activation token] provided by the host for this
+    /// event, if any.
+    ///
+    /// [XDG activation token]: https://wayland.app/protocols/xdg-activation-v1
+    fn secondary_activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {}
 
     /// The user asked for a scroll action. This is caused from input such as
     /// mouse wheel over the graphical representation of the item.
@@ -120,7 +114,12 @@ pub trait Tray: Sized + Send + 'static {
     /// The delta parameter represent the amount of scroll, the orientation
     /// parameter represent the horizontal or vertical orientation of the scroll
     /// request.
-    fn scroll(&mut self, _delta: i32, _orientation: Orientation) {}
+    ///
+    /// `xdg_token` is the [XDG activation token] provided by the host for this
+    /// event, if any.
+    ///
+    /// [XDG activation token]: https://wayland.app/protocols/xdg-activation-v1
+    fn scroll(&mut self, _delta: i32, _orientation: Orientation, _xdg_token: Option<String>) {}
 
     /// Describes the category of this item.
     fn category(&self) -> Category {
@@ -495,6 +494,15 @@ pub trait TrayMethods: Tray + private::Sealed {
         TrayServiceBuilder::new(self).disable_dbus_name(disable)
     }
 
+    /// Set how long to wait for an XDG activation token before an event callback
+    ///
+    /// The default is 20ms. This is sufficient for most cases. Do not set this too high,
+    /// or users will notice a delay when the host does not provide a token.
+    /// When no token arrives in time, callbacks receive `None`.
+    fn xdg_token_timeout(self, timeout: Duration) -> TrayServiceBuilder<Self> {
+        TrayServiceBuilder::new(self).xdg_token_timeout(timeout)
+    }
+
     /// Assume the system has a working [StatusNotifierItem] implementation
     ///
     /// When `true`, `Error::Watcher(ServiceUnknown("The name org.kde.StatusNotifierWatcher was not provided by any .service files"))`
@@ -536,6 +544,7 @@ pub struct TrayServiceBuilder<T: Tray> {
     tray: T,
     own_name: bool,
     assume_sni_available: bool,
+    xdg_token_timeout: Duration,
 }
 
 impl<T: Tray> TrayServiceBuilder<T> {
@@ -546,6 +555,7 @@ impl<T: Tray> TrayServiceBuilder<T> {
             tray,
             own_name: true,
             assume_sni_available: false,
+            xdg_token_timeout: DEFAULT_XDG_TOKEN_TIMEOUT,
         }
     }
 
@@ -555,7 +565,13 @@ impl<T: Tray> TrayServiceBuilder<T> {
     ///
     /// [`disable_dbus_name`]: Self::disable_dbus_name
     pub async fn spawn(self) -> Result<Handle<T>, Error> {
-        spawn_with_options(self.tray, self.own_name, self.assume_sni_available).await
+        spawn_with_options(
+            self.tray,
+            self.own_name,
+            self.assume_sni_available,
+            self.xdg_token_timeout,
+        )
+        .await
     }
 
     /// Disable owning a D-Bus well-known name (`StatusNotifierItem-PID-ID`) for the tray service
@@ -592,6 +608,18 @@ impl<T: Tray> TrayServiceBuilder<T> {
         }
     }
 
+    /// Set how long to wait for an XDG activation token before an event callback
+    ///
+    /// The default is 20ms. This is sufficient for most cases. Do not set this too high,
+    /// or users will notice a delay when the host does not provide a token.
+    /// When no token arrives in time, callbacks receive `None`.
+    pub fn xdg_token_timeout(self, timeout: Duration) -> Self {
+        Self {
+            xdg_token_timeout: timeout,
+            ..self
+        }
+    }
+
     /// Assume the system has a working [StatusNotifierItem] implementation
     ///
     /// When `true`, `Error::Watcher(ServiceUnknown("The name org.kde.StatusNotifierWatcher was not provided by any .service files"))`
@@ -618,9 +646,10 @@ async fn spawn_with_options<T: Tray>(
     tray: T,
     own_name: bool,
     assume_sni_available: bool,
+    xdg_token_timeout: Duration,
 ) -> Result<Handle<T>, Error> {
     let (handle_tx, handle_rx) = mpsc::unbounded_channel();
-    let service = service::Service::new(tray);
+    let service = service::Service::new(tray, xdg_token_timeout);
     let weak_state = Arc::downgrade(&service.state);
     let service_task = service::run(service, handle_rx, own_name, assume_sni_available).await?;
     compat::spawn(service_task);

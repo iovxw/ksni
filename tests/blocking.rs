@@ -11,9 +11,9 @@ use common::{
     mutate_sni_properties, properties, registration_and_watcher_assertions, session_connection,
     snapshot_events, sni_property_and_method_assertions, sni_proxy, spawn_filtered_signal_waiter,
     spawn_signal_waiter, wait_until, watcher_proxy, xdg_activation_token_assertions,
-    xdg_activation_token_group_assertions, LayoutTuple, MockWatcher, RegisterItemError, TestTray,
-    WatcherState, DEFAULT_TIMEOUT, MENU_INTERFACE, MENU_PATH, PROPERTIES_INTERFACE, SNI_INTERFACE,
-    SNI_PATH, WATCHER_NAME, WATCHER_PATH,
+    xdg_activation_token_group_assertions, xdg_activation_token_timeout_assertions, LayoutTuple,
+    MockWatcher, RegisterItemError, TestTray, WatcherState, DEFAULT_TIMEOUT, MENU_INTERFACE,
+    MENU_PATH, PROPERTIES_INTERFACE, SNI_INTERFACE, SNI_PATH, WATCHER_NAME, WATCHER_PATH,
 };
 
 struct WatcherHandle {
@@ -325,10 +325,9 @@ fn status_notifier_item_protocol() {
     watcher.close();
 }
 
-/// Drives the tray the way the reference hosts do and checks that
-/// `ksni::current_xdg_activation_token()` reports the token of the running
-/// event. See `xdg_activation_token_assertions` in `tests/common` for the
-/// exact sequences.
+/// Drives the tray the way the reference hosts do and checks that every event
+/// callback receives the token for its own event. See
+/// `xdg_activation_token_assertions` in `tests/common` for the exact sequences.
 #[test]
 fn xdg_activation_token() {
     use ksni::blocking::TrayMethods as _;
@@ -359,6 +358,32 @@ fn xdg_activation_token_group() {
     let connection = session_connection();
 
     xdg_activation_token_group_assertions(&connection, &service_name, &events);
+
+    handle.shutdown().wait();
+    watcher.close();
+}
+
+/// Checks that `xdg_token_timeout` is configurable and that a token arriving
+/// during the wait wakes up the event.
+#[test]
+fn xdg_activation_token_timeout() {
+    use ksni::blocking::TrayMethods as _;
+
+    let watcher = WatcherHandle::start(true).unwrap();
+    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray");
+    let handle = tray
+        .xdg_token_timeout(Duration::from_secs(1))
+        .spawn()
+        .expect("tray should start");
+    let service_name = watcher.wait_for_item_registration(DEFAULT_TIMEOUT);
+    let connection = session_connection();
+
+    xdg_activation_token_timeout_assertions(
+        &connection,
+        &service_name,
+        &events,
+        Duration::from_secs(1),
+    );
 
     handle.shutdown().wait();
     watcher.close();

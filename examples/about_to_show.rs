@@ -35,7 +35,9 @@ impl ksni::Tray for MyTray {
             CheckmarkItem {
                 label: "Refresh time on show".into(),
                 checked: self.refresh_on_show,
-                activate: Box::new(|this: &mut Self| this.refresh_on_show = !this.refresh_on_show),
+                activate: Box::new(|this: &mut Self, _| {
+                    this.refresh_on_show = !this.refresh_on_show
+                }),
                 ..Default::default()
             }
             .into(),

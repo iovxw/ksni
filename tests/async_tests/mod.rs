@@ -10,9 +10,9 @@ use crate::common::{
     mutate_sni_properties, properties, registration_and_watcher_assertions, session_connection,
     snapshot_events, sni_property_and_method_assertions, sni_proxy, spawn_filtered_signal_waiter,
     spawn_signal_waiter, watcher_proxy, xdg_activation_token_assertions,
-    xdg_activation_token_group_assertions, LayoutTuple, MockWatcher, RegisterItemError, TestTray,
-    WatcherState, DEFAULT_TIMEOUT, MENU_INTERFACE, MENU_PATH, PROPERTIES_INTERFACE, SNI_INTERFACE,
-    SNI_PATH, WATCHER_NAME, WATCHER_PATH,
+    xdg_activation_token_group_assertions, xdg_activation_token_timeout_assertions, LayoutTuple,
+    MockWatcher, RegisterItemError, TestTray, WatcherState, DEFAULT_TIMEOUT, MENU_INTERFACE,
+    MENU_PATH, PROPERTIES_INTERFACE, SNI_INTERFACE, SNI_PATH, WATCHER_NAME, WATCHER_PATH,
 };
 
 #[cfg(all(feature = "tokio", not(feature = "zruntime")))]
@@ -462,10 +462,9 @@ pub async fn status_notifier_item_protocol() {
     close_watcher(watcher).await;
 }
 
-/// Drives the tray the way the reference hosts do and checks that
-/// `ksni::current_xdg_activation_token()` reports the token of the running
-/// event. See `xdg_activation_token_assertions` in `tests/common` for the
-/// exact sequences.
+/// Drives the tray the way the reference hosts do and checks that every event
+/// callback receives the token for its own event. See
+/// `xdg_activation_token_assertions` in `tests/common` for the exact sequences.
 pub async fn xdg_activation_token() {
     use ksni::TrayMethods as _;
 
@@ -507,6 +506,36 @@ pub async fn xdg_activation_token_group() {
             &connection,
             &service_name_for_assertions,
             &events_for_assertions,
+        );
+    })
+    .await;
+
+    handle.shutdown().await;
+    close_watcher(watcher).await;
+}
+
+/// Checks that `xdg_token_timeout` is configurable and that a token arriving
+/// during the wait wakes up the event.
+pub async fn xdg_activation_token_timeout() {
+    use ksni::TrayMethods as _;
+
+    let watcher = start_watcher(true, None).await;
+    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray");
+    let handle = tray
+        .xdg_token_timeout(Duration::from_secs(1))
+        .spawn()
+        .await
+        .expect("tray should start");
+    let service_name = watcher.wait_for_item_registration(DEFAULT_TIMEOUT).await;
+    let service_name_for_assertions = service_name.clone();
+    let events_for_assertions = events.clone();
+    with_blocking(move || {
+        let connection = session_connection();
+        xdg_activation_token_timeout_assertions(
+            &connection,
+            &service_name_for_assertions,
+            &events_for_assertions,
+            Duration::from_secs(1),
         );
     })
     .await;
@@ -1374,6 +1403,11 @@ macro_rules! async_protocol_tests {
         #[$test_attr]
         async fn xdg_activation_token_group() {
             async_tests::xdg_activation_token_group().await;
+        }
+
+        #[$test_attr]
+        async fn xdg_activation_token_timeout() {
+            async_tests::xdg_activation_token_timeout().await;
         }
 
         #[$test_attr]

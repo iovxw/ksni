@@ -123,10 +123,11 @@ pub struct CallbackLog {
     pub menu_clicks: Vec<String>,
     pub offline: Vec<String>,
     pub online_count: usize,
-    /// `ksni::current_xdg_activation_token()` as seen from within the matching
-    /// event callback, in callback order.
+    /// The `xdg_token` received by the matching event callback, in callback
+    /// order.
     pub activation_tokens: Vec<Option<String>>,
     pub secondary_activation_tokens: Vec<Option<String>>,
+    pub scroll_tokens: Vec<Option<String>>,
     pub menu_click_tokens: Vec<Option<String>>,
 }
 
@@ -248,26 +249,22 @@ impl<const MENU_ON_ACTIVATE: bool> ksni::Tray for TestTray<MENU_ON_ACTIVATE> {
         self.id.clone()
     }
 
-    fn activate(&mut self, x: i32, y: i32) {
-        let token = ksni::current_xdg_activation_token();
+    fn activate(&mut self, x: i32, y: i32, token: Option<String>) {
         let mut events = self.events.lock().unwrap();
         events.activations.push((x, y));
         events.activation_tokens.push(token);
     }
 
-    fn secondary_activate(&mut self, x: i32, y: i32) {
-        let token = ksni::current_xdg_activation_token();
+    fn secondary_activate(&mut self, x: i32, y: i32, token: Option<String>) {
         let mut events = self.events.lock().unwrap();
         events.secondary_activations.push((x, y));
         events.secondary_activation_tokens.push(token);
     }
 
-    fn scroll(&mut self, delta: i32, orientation: ksni::Orientation) {
-        self.events
-            .lock()
-            .unwrap()
-            .scrolls
-            .push((delta, format!("{orientation:?}")));
+    fn scroll(&mut self, delta: i32, orientation: ksni::Orientation, token: Option<String>) {
+        let mut events = self.events.lock().unwrap();
+        events.scrolls.push((delta, format!("{orientation:?}")));
+        events.scroll_tokens.push(token);
     }
 
     fn category(&self) -> Category {
@@ -364,8 +361,7 @@ impl<const MENU_ON_ACTIVATE: bool> ksni::Tray for TestTray<MENU_ON_ACTIVATE> {
                 icon_data: self.standard_icon_data.clone(),
                 shortcut: self.standard_shortcut.clone(),
                 disposition: self.standard_disposition,
-                activate: Box::new(|tray: &mut Self| {
-                    let token = ksni::current_xdg_activation_token();
+                activate: Box::new(|tray: &mut Self, token| {
                     let mut events = tray.events.lock().unwrap();
                     events.menu_clicks.push("standard".into());
                     events.menu_click_tokens.push(token);
@@ -375,7 +371,7 @@ impl<const MENU_ON_ACTIVATE: bool> ksni::Tray for TestTray<MENU_ON_ACTIVATE> {
             CheckmarkItem {
                 label: self.checkmark_label.clone(),
                 checked: self.checkmark_checked,
-                activate: Box::new(|tray: &mut Self| {
+                activate: Box::new(|tray: &mut Self, _token| {
                     tray.checkmark_checked = !tray.checkmark_checked;
                     tray.events
                         .lock()
@@ -391,7 +387,7 @@ impl<const MENU_ON_ACTIVATE: bool> ksni::Tray for TestTray<MENU_ON_ACTIVATE> {
                 submenu: {
                     let mut children = vec![StandardItem {
                         label: self.submenu_child_label.clone(),
-                        activate: Box::new(|tray: &mut Self| {
+                        activate: Box::new(|tray: &mut Self, _token| {
                             tray.events
                                 .lock()
                                 .unwrap()
@@ -405,7 +401,7 @@ impl<const MENU_ON_ACTIVATE: bool> ksni::Tray for TestTray<MENU_ON_ACTIVATE> {
                         children.push(
                             StandardItem {
                                 label: "Nested extra".into(),
-                                activate: Box::new(|tray: &mut Self| {
+                                activate: Box::new(|tray: &mut Self, _token| {
                                     tray.events
                                         .lock()
                                         .unwrap()
@@ -424,7 +420,7 @@ impl<const MENU_ON_ACTIVATE: bool> ksni::Tray for TestTray<MENU_ON_ACTIVATE> {
             .into(),
             RadioGroup {
                 selected: self.radio_selected,
-                select: Box::new(|tray: &mut Self, index| {
+                select: Box::new(|tray: &mut Self, index, _token| {
                     tray.radio_selected = index;
                     tray.events
                         .lock()
@@ -451,7 +447,7 @@ impl<const MENU_ON_ACTIVATE: bool> ksni::Tray for TestTray<MENU_ON_ACTIVATE> {
             items.push(
                 StandardItem {
                     label: "Extra".into(),
-                    activate: Box::new(|tray: &mut Self| {
+                    activate: Box::new(|tray: &mut Self, _token| {
                         tray.events.lock().unwrap().menu_clicks.push("extra".into());
                     }),
                     ..Default::default()
@@ -917,9 +913,8 @@ pub fn sni_property_and_method_assertions(
     );
 }
 
-/// Drives the tray the way real hosts do and checks that
-/// [`ksni::current_xdg_activation_token`] reports the token of the event that
-/// is currently running.
+/// Drives the tray the way real hosts do and checks that every event callback
+/// receives the token for its own event.
 ///
 /// The call order mirrors the reference implementations:
 ///
@@ -1004,6 +999,117 @@ pub fn xdg_activation_token_assertions(
     let tokens = snapshot_events(events).activation_tokens;
     assert_eq!(tokens[tokens.len() - 2].as_deref(), Some("fifo-a"));
     assert_eq!(tokens[tokens.len() - 1].as_deref(), Some("fifo-b"));
+
+    // Scroll callbacks receive a token as well.
+    sni.call::<_, _, ()>("ProvideXdgActivationToken", &("scroll-token",))
+        .unwrap();
+    sni.call::<_, _, ()>("Scroll", &(5_i32, "vertical"))
+        .unwrap();
+    assert_eq!(
+        snapshot_events(events).scroll_tokens.last(),
+        Some(&Some("scroll-token".to_owned()))
+    );
+
+    // A non-clicked event must not consume a queued token.
+    sni.call::<_, _, ()>("ProvideXdgActivationToken", &("keep-for-click",))
+        .unwrap();
+    menu.call::<_, _, ()>(
+        "Event",
+        &(
+            standard.id,
+            "opened".to_string(),
+            OwnedVariant::from(0_u8),
+            0_u32,
+        ),
+    )
+    .unwrap();
+    menu.call::<_, _, ()>(
+        "Event",
+        &(
+            standard.id,
+            "clicked".to_string(),
+            OwnedVariant::from(0_u8),
+            0_u32,
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        snapshot_events(events).menu_click_tokens.last(),
+        Some(&Some("keep-for-click".to_owned()))
+    );
+
+    // A clicked event for an unknown id is rejected, but the token the host
+    // sent for that click is still consumed: the token count follows the number
+    // of clicked events.
+    sni.call::<_, _, ()>("ProvideXdgActivationToken", &("consumed-by-invalid",))
+        .unwrap();
+    let err = menu
+        .call::<_, _, ()>(
+            "Event",
+            &(
+                999_i32,
+                "clicked".to_string(),
+                OwnedVariant::from(0_u8),
+                0_u32,
+            ),
+        )
+        .unwrap_err();
+    assert!(format!("{err:?}").contains("InvalidArgs"));
+    sni.call::<_, _, ()>("Activate", &(71_i32, 72_i32)).unwrap();
+    assert_eq!(
+        snapshot_events(events).activation_tokens.last(),
+        Some(&None)
+    );
+
+    // A later token is still delivered normally.
+    sni.call::<_, _, ()>("ProvideXdgActivationToken", &("after-invalid",))
+        .unwrap();
+    sni.call::<_, _, ()>("Activate", &(73_i32, 74_i32)).unwrap();
+    assert_eq!(
+        snapshot_events(events).activation_tokens.last(),
+        Some(&Some("after-invalid".to_owned()))
+    );
+}
+
+/// Checks the configured `xdg_token_timeout`: an event without a token waits
+/// about that long and then receives `None`, while a token arriving during the
+/// wait wakes it up and is delivered to the callback.
+pub fn xdg_activation_token_timeout_assertions(
+    connection: &Connection,
+    service_name: &str,
+    events: &CallbackProbe,
+    timeout: Duration,
+) {
+    let sni = sni_proxy(connection, service_name);
+
+    let start = Instant::now();
+    sni.call::<_, _, ()>("Activate", &(81_i32, 82_i32)).unwrap();
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed >= timeout.saturating_sub(Duration::from_millis(20)),
+        "Activate returned after {elapsed:?}, expected to wait about {timeout:?}"
+    );
+    assert_eq!(
+        snapshot_events(events).activation_tokens.last(),
+        Some(&None)
+    );
+
+    // Send a token while Activate is waiting. Reuse a connection created
+    // outside the timed section so connection setup cannot eat the timeout.
+    let token_service = service_name.to_owned();
+    let sender_connection = session_connection();
+    let sender = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(20));
+        let sni = sni_proxy(&sender_connection, &token_service);
+        sni.call::<_, _, ()>("ProvideXdgActivationToken", &("timed",))
+            .unwrap();
+    });
+    sni.call::<_, _, ()>("Activate", &(83_i32, 84_i32)).unwrap();
+    sender.join().unwrap();
+    assert_eq!(
+        snapshot_events(events).activation_tokens.last(),
+        Some(&Some("timed".to_owned()))
+    );
 }
 
 /// Group-event token attribution, driven through `EventGroup` the way hosts
@@ -1011,8 +1117,8 @@ pub fn xdg_activation_token_assertions(
 ///
 /// - A group containing only non-`clicked` events (`opened`/`closed`, i.e.
 ///   submenu expansion) must not consume a token.
-/// - A group with several `clicked` events consumes one token for the whole
-///   group; every callback in that group sees the same token.
+/// - A group with several `clicked` events waits for and consumes one token
+///   per event; each callback sees its own token.
 pub fn xdg_activation_token_group_assertions(
     connection: &Connection,
     service_name: &str,
@@ -1057,11 +1163,14 @@ pub fn xdg_activation_token_group_assertions(
         Some(&Some("group-keep".to_owned()))
     );
 
-    // Several "clicked" events in one group consume one token for the group,
-    // so both callbacks see the first token.
+    // Several "clicked" events in one group each consume their own token.
+    // An extra queued token must survive: only as many tokens as clicked events
+    // are consumed.
     sni.call::<_, _, ()>("ProvideXdgActivationToken", &("group-first",))
         .unwrap();
     sni.call::<_, _, ()>("ProvideXdgActivationToken", &("group-second",))
+        .unwrap();
+    sni.call::<_, _, ()>("ProvideXdgActivationToken", &("group-extra",))
         .unwrap();
     let not_found: Vec<i32> = menu
         .call(
@@ -1075,13 +1184,18 @@ pub fn xdg_activation_token_group_assertions(
     assert_eq!(not_found, Vec::<i32>::new());
     let tokens = snapshot_events(events).menu_click_tokens;
     assert_eq!(tokens[tokens.len() - 2].as_deref(), Some("group-first"));
-    assert_eq!(tokens[tokens.len() - 1].as_deref(), Some("group-first"));
+    assert_eq!(tokens[tokens.len() - 1].as_deref(), Some("group-second"));
 
-    // The unconsumed second token is still queued for the next event.
+    // Exactly two tokens were consumed, so the extra one goes to the next event.
     sni.call::<_, _, ()>("Activate", &(61_i32, 62_i32)).unwrap();
     assert_eq!(
         snapshot_events(events).activation_tokens.last(),
-        Some(&Some("group-second".to_owned()))
+        Some(&Some("group-extra".to_owned()))
+    );
+    sni.call::<_, _, ()>("Activate", &(63_i32, 64_i32)).unwrap();
+    assert_eq!(
+        snapshot_events(events).activation_tokens.last(),
+        Some(&None)
     );
 }
 

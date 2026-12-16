@@ -1,35 +1,26 @@
-//! Demonstrates [`ksni::current_xdg_activation_token`] with GTK.
+//! Demonstrates XDG activation tokens with GTK.
 //!
 //! On Wayland a window cannot be brought to the front without an XDG activation
-//! token. GTK consumes the token while presenting a window, so the token is
-//! read in the tray callback, forwarded to the GTK main thread and set with
+//! token. GTK consumes the token while presenting a window, so the token passed
+//! to the tray callback is forwarded to the GTK main thread and set with
 //! `gtk_window_set_startup_id` right before `gtk_window_present`.
 
-use gtk::glib;
-use gtk::prelude::*;
-use gtk4 as gtk;
+use gtk4::glib;
+use gtk4::prelude::*;
 use ksni::TrayMethods;
 
 struct ActivationTray {
-    window: glib::SendWeakRef<gtk::Window>,
+    window: glib::SendWeakRef<gtk4::Window>,
     force_no_token: bool,
 }
 
 impl ActivationTray {
-    fn show_window(&self, source: &str) {
+    fn show_window(&self, source: &str, token: Option<String>) {
         let token = if self.force_no_token {
             eprintln!("{source}: activation token forced to None");
             None
         } else {
-            if let r @ Some(_) = ksni::current_xdg_activation_token() {
-                r
-            } else {
-                eprintln!("{source}: activation token = None, retrying");
-                // KDE may deliver the activation token slightly after the tray event
-                // Waiting 1ms and retrying gets it in most cases.
-                std::thread::sleep(std::time::Duration::from_millis(1));
-                ksni::current_xdg_activation_token()
-            }
+            token
         };
         eprintln!("{source}: activation token = {token:?}");
 
@@ -59,13 +50,13 @@ impl ksni::Tray for ActivationTray {
     fn title(&self) -> String {
         "XDG Activation Token Example".into()
     }
-    fn activate(&mut self, x: i32, y: i32) {
+    fn activate(&mut self, x: i32, y: i32, token: Option<String>) {
         eprintln!("Activate({x}, {y})");
-        self.show_window("Activate");
+        self.show_window("Activate", token);
     }
-    fn secondary_activate(&mut self, x: i32, y: i32) {
+    fn secondary_activate(&mut self, x: i32, y: i32, token: Option<String>) {
         eprintln!("SecondaryActivate({x}, {y})");
-        self.show_window("SecondaryActivate");
+        self.show_window("SecondaryActivate", token);
     }
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::*;
@@ -73,14 +64,14 @@ impl ksni::Tray for ActivationTray {
             StandardItem {
                 label: "Open Window".into(),
                 icon_name: "window-new".into(),
-                activate: Box::new(|this: &mut Self| this.show_window("menu item")),
+                activate: Box::new(|this: &mut Self, token| this.show_window("menu item", token)),
                 ..Default::default()
             }
             .into(),
             CheckmarkItem {
                 label: "Force token to None".into(),
                 checked: self.force_no_token,
-                activate: Box::new(|this: &mut Self| this.force_no_token = !this.force_no_token),
+                activate: Box::new(|this: &mut Self, _| this.force_no_token = !this.force_no_token),
                 ..Default::default()
             }
             .into(),
@@ -88,7 +79,7 @@ impl ksni::Tray for ActivationTray {
             StandardItem {
                 label: "Quit".into(),
                 icon_name: "application-exit".into(),
-                activate: Box::new(|_| std::process::exit(0)),
+                activate: Box::new(|_, _| std::process::exit(0)),
                 ..Default::default()
             }
             .into(),
@@ -97,13 +88,13 @@ impl ksni::Tray for ActivationTray {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    gtk::init()?;
+    gtk4::init()?;
 
-    let window = gtk::Window::builder()
+    let window = gtk4::Window::builder()
         .title("XDG Activation Token Example")
         .build();
 
-    let label = gtk::Label::builder()
+    let label = gtk4::Label::builder()
         .label("Switch away from this window, then use the tray to bring it back.")
         .margin_start(24)
         .margin_end(24)
@@ -118,7 +109,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         glib::Propagation::Stop
     });
 
-    let weak: glib::WeakRef<gtk::Window> = glib::WeakRef::new();
+    let weak: glib::WeakRef<gtk4::Window> = glib::WeakRef::new();
     weak.set(Some(&window));
     let tray_window = glib::SendWeakRef::from(weak);
 

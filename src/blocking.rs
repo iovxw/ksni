@@ -2,10 +2,11 @@
 
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
 use crate::{
     compat::{self, mpsc},
-    private, service, Error, Tray,
+    private, service, Error, Tray, DEFAULT_XDG_TOKEN_TIMEOUT,
 };
 
 /// Provides blocking methods for [`Tray`]
@@ -66,6 +67,15 @@ pub trait TrayMethods: Tray + private::Sealed {
         TrayServiceBuilder::new(self).disable_dbus_name(disable)
     }
 
+    /// Set how long to wait for an XDG activation token before an event callback
+    ///
+    /// The default is 20ms. This is sufficient for most cases. Do not set this too high,
+    /// or users will notice a delay when the host does not provide a token.
+    /// When no token arrives in time, callbacks receive `None`.
+    fn xdg_token_timeout(self, timeout: Duration) -> TrayServiceBuilder<Self> {
+        TrayServiceBuilder::new(self).xdg_token_timeout(timeout)
+    }
+
     /// Assume the system has a working [StatusNotifierItem] implementation
     ///
     /// When `true`, `Error::Watcher(ServiceUnknown("The name org.kde.StatusNotifierWatcher was not provided by any .service files"))`
@@ -94,6 +104,7 @@ pub struct TrayServiceBuilder<T: Tray> {
     tray: T,
     own_name: bool,
     assume_sni_available: bool,
+    xdg_token_timeout: Duration,
 }
 
 impl<T: Tray> TrayServiceBuilder<T> {
@@ -104,6 +115,7 @@ impl<T: Tray> TrayServiceBuilder<T> {
             tray,
             own_name: true,
             assume_sni_available: false,
+            xdg_token_timeout: DEFAULT_XDG_TOKEN_TIMEOUT,
         }
     }
 
@@ -113,7 +125,12 @@ impl<T: Tray> TrayServiceBuilder<T> {
     ///
     /// [`disable_dbus_name`]: Self::disable_dbus_name
     pub fn spawn(self) -> Result<Handle<T>, Error> {
-        spawn_with_options(self.tray, self.own_name, self.assume_sni_available)
+        spawn_with_options(
+            self.tray,
+            self.own_name,
+            self.assume_sni_available,
+            self.xdg_token_timeout,
+        )
     }
 
     /// Disable owning a D-Bus well-known name (`StatusNotifierItem-PID-ID`) for the tray service
@@ -149,6 +166,18 @@ impl<T: Tray> TrayServiceBuilder<T> {
         }
     }
 
+    /// Set how long to wait for an XDG activation token before an event callback
+    ///
+    /// The default is 20ms. This is sufficient for most cases. Do not set this too high,
+    /// or users will notice a delay when the host does not provide a token.
+    /// When no token arrives in time, callbacks receive `None`.
+    pub fn xdg_token_timeout(self, timeout: Duration) -> Self {
+        Self {
+            xdg_token_timeout: timeout,
+            ..self
+        }
+    }
+
     /// Assume the system has a working [StatusNotifierItem] implementation
     ///
     /// When `true`, `Error::Watcher(ServiceUnknown("The name org.kde.StatusNotifierWatcher was not provided by any .service files"))`
@@ -175,9 +204,10 @@ fn spawn_with_options<T: Tray>(
     tray: T,
     own_name: bool,
     assume_sni_available: bool,
+    xdg_token_timeout: Duration,
 ) -> Result<Handle<T>, Error> {
     let (handle_tx, handle_rx) = mpsc::unbounded_channel();
-    let service = service::Service::new(tray);
+    let service = service::Service::new(tray, xdg_token_timeout);
     let weak_state = Arc::downgrade(&service.state);
     let service_task = compat::block_on(service::run(
         service,

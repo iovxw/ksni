@@ -39,26 +39,11 @@ pub fn status_notifier_item<E: Env>() {
         (
             spawn_signal_waiter(&service_name, SNI_PATH, SNI_INTERFACE, "NewTitle"),
             spawn_signal_waiter(&service_name, SNI_PATH, SNI_INTERFACE, "NewIcon"),
-            spawn_signal_waiter(
-                &service_name,
-                SNI_PATH,
-                SNI_INTERFACE,
-                "NewOverlayIcon",
-            ),
-            spawn_signal_waiter(
-                &service_name,
-                SNI_PATH,
-                SNI_INTERFACE,
-                "NewAttentionIcon",
-            ),
+            spawn_signal_waiter(&service_name, SNI_PATH, SNI_INTERFACE, "NewOverlayIcon"),
+            spawn_signal_waiter(&service_name, SNI_PATH, SNI_INTERFACE, "NewAttentionIcon"),
             spawn_signal_waiter(&service_name, SNI_PATH, SNI_INTERFACE, "NewToolTip"),
             spawn_signal_waiter(&service_name, SNI_PATH, SNI_INTERFACE, "NewStatus"),
-            spawn_signal_waiter(
-                &service_name,
-                SNI_PATH,
-                SNI_INTERFACE,
-                "NewIconThemePath",
-            ),
+            spawn_signal_waiter(&service_name, SNI_PATH, SNI_INTERFACE, "NewIconThemePath"),
             spawn_filtered_signal_waiter(
                 &service_name,
                 SNI_PATH,

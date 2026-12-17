@@ -52,14 +52,8 @@ pub fn dbusmenu<E: Env>() {
         );
     };
 
-    let layout_updated = {
-        spawn_signal_waiter(
-            &service_name,
-            MENU_PATH,
-            MENU_INTERFACE,
-            "LayoutUpdated",
-        )
-    };
+    let layout_updated =
+        { spawn_signal_waiter(&service_name, MENU_PATH, MENU_INTERFACE, "LayoutUpdated") };
     env.update_tray(&handle, |tray| {
         tray.include_extra_item = true;
     })
@@ -85,14 +79,8 @@ pub fn dbusmenu<E: Env>() {
         (revision, root_children_before, submenu_id)
     };
 
-    let layout_updated = {
-        spawn_signal_waiter(
-            &service_name,
-            MENU_PATH,
-            MENU_INTERFACE,
-            "LayoutUpdated",
-        )
-    };
+    let layout_updated =
+        { spawn_signal_waiter(&service_name, MENU_PATH, MENU_INTERFACE, "LayoutUpdated") };
     env.update_tray(&handle, |tray| {
         tray.extra_submenu_child = true;
     })

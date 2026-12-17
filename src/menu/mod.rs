@@ -1167,7 +1167,6 @@ impl<T> Default for RawMenuItem<T> {
     }
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 enum ItemType {
     /// An item which can be clicked to trigger an action or show another menu

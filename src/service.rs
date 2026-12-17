@@ -756,8 +756,18 @@ impl<T: Tray> State<T> {
             }
             Ok(true)
         } else {
-            // TODO: support submenu about_to_show
-            Ok(self.menu.contains_key(&id))
+            let Some(entry) = self.menu.get(&id) else {
+                return Ok(false);
+            };
+            let about_to_show_impled = crate::NO_ABOUT_TO_SHOW.sync_scope(Cell::new(false), || {
+                (entry.item.on_about_to_show)(&mut self.tray);
+                !crate::NO_ABOUT_TO_SHOW.get().get()
+            });
+            if about_to_show_impled {
+                self.update_properties(conn).await?;
+                self.update_menu(conn, true).await?;
+            }
+            Ok(true)
         }
     }
 

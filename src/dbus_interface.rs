@@ -752,13 +752,7 @@ impl<T: Tray> DbusMenu<T> {
                 let mut not_found_ids = Vec::new();
 
                 for &id in &ids {
-                    if id == 0 {
-                        state.run_about2show_hook(conn, id).await?;
-                    } else if state
-                        .get_menu_item(id, &PropertyFilter::default())
-                        .is_none()
-                    {
-                        // Only checks id exists, don't trigger update
+                    if !state.run_about2show_hook(conn, id).await? {
                         not_found_ids.push(id);
                     }
                 }

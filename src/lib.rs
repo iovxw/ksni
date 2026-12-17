@@ -273,7 +273,7 @@ pub trait Tray: Sized + Send + 'static {
     /// call it after or while the menu is being displayed.
     ///
     /// The root menu is the first level of the [`Self::menu`], not any [`menu::Submenu`].
-    // TODO: next version /// Use [`menu::Submenu::about_to_show`] for submenus.
+    /// Use [`menu::Submenu::about_to_show`] for submenus.
     fn menu_about_to_show(&mut self) {
         let _ignore_error = NO_ABOUT_TO_SHOW.try_with(|b| b.set(true));
     }

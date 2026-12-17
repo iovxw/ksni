@@ -70,6 +70,8 @@ pub struct CallbackLog {
     pub secondary_activations: Vec<(i32, i32)>,
     pub scrolls: Vec<(i32, String)>,
     pub menu_clicks: Vec<String>,
+    pub menu_opens: Vec<String>,
+    pub menu_closes: Vec<String>,
     pub offline: Vec<String>,
     pub online_count: usize,
     /// The `xdg_token` received by the matching event callback, in callback
@@ -333,6 +335,20 @@ impl<const MENU_ON_ACTIVATE: bool> ksni::Tray for TestTray<MENU_ON_ACTIVATE> {
             .into(),
             Submenu {
                 label: self.submenu_label.clone(),
+                open: Box::new(|tray: &mut Self| {
+                    tray.events
+                        .lock()
+                        .unwrap()
+                        .menu_opens
+                        .push("submenu".into());
+                }),
+                close: Box::new(|tray: &mut Self| {
+                    tray.events
+                        .lock()
+                        .unwrap()
+                        .menu_closes
+                        .push("submenu".into());
+                }),
                 submenu: {
                     let mut children = vec![StandardItem {
                         label: self.submenu_child_label.clone(),

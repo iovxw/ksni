@@ -352,13 +352,11 @@ pub fn submenu_about_to_show_dynamic<E: Env>() {
 
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
             use ksni::menu::*;
-            let mut submenu = vec![
-                StandardItem {
-                    label: "Child".into(),
-                    ..Default::default()
-                }
-                .into(),
-            ];
+            let mut submenu = vec![StandardItem {
+                label: "Child".into(),
+                ..Default::default()
+            }
+            .into()];
             if self.extra {
                 submenu.push(
                     StandardItem {
@@ -368,17 +366,15 @@ pub fn submenu_about_to_show_dynamic<E: Env>() {
                     .into(),
                 );
             }
-            vec![
-                Submenu {
-                    label: "More".into(),
-                    about_to_show: Box::new(|tray: &mut Self| {
-                        tray.extra = !tray.extra;
-                    }),
-                    submenu,
-                    ..Default::default()
-                }
-                .into(),
-            ]
+            vec![Submenu {
+                label: "More".into(),
+                about_to_show: Box::new(|tray: &mut Self| {
+                    tray.extra = !tray.extra;
+                }),
+                submenu,
+                ..Default::default()
+            }
+            .into()]
         }
     }
 
@@ -392,7 +388,10 @@ pub fn submenu_about_to_show_dynamic<E: Env>() {
         let proxy = menu_proxy(&connection, &service_name);
 
         let needs_update: bool = proxy.call("AboutToShow", &(submenu_id,)).unwrap();
-        assert!(!needs_update, "AboutToShow should return false (Qt workaround)");
+        assert!(
+            !needs_update,
+            "AboutToShow should return false (Qt workaround)"
+        );
 
         let (_, layout): (u32, LayoutTuple) = proxy
             .call("GetLayout", &(submenu_id, -1_i32, Vec::<String>::new()))
@@ -420,13 +419,11 @@ pub fn submenu_about_to_show_group<E: Env>() {
 
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
             use ksni::menu::*;
-            let mut submenu = vec![
-                StandardItem {
-                    label: "Child".into(),
-                    ..Default::default()
-                }
-                .into(),
-            ];
+            let mut submenu = vec![StandardItem {
+                label: "Child".into(),
+                ..Default::default()
+            }
+            .into()];
             if self.extra {
                 submenu.push(
                     StandardItem {
@@ -436,17 +433,15 @@ pub fn submenu_about_to_show_group<E: Env>() {
                     .into(),
                 );
             }
-            vec![
-                Submenu {
-                    label: "More".into(),
-                    about_to_show: Box::new(|tray: &mut Self| {
-                        tray.extra = !tray.extra;
-                    }),
-                    submenu,
-                    ..Default::default()
-                }
-                .into(),
-            ]
+            vec![Submenu {
+                label: "More".into(),
+                about_to_show: Box::new(|tray: &mut Self| {
+                    tray.extra = !tray.extra;
+                }),
+                submenu,
+                ..Default::default()
+            }
+            .into()]
         }
     }
 
@@ -490,20 +485,16 @@ pub fn submenu_about_to_show_not_implemented_counter<E: Env>() {
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
             use ksni::menu::*;
             self.0.set(self.0.get() + 1);
-            vec![
-                Submenu {
-                    label: "More".into(),
-                    submenu: vec![
-                        StandardItem {
-                            label: "Child".into(),
-                            ..Default::default()
-                        }
-                        .into(),
-                    ],
+            vec![Submenu {
+                label: "More".into(),
+                submenu: vec![StandardItem {
+                    label: "Child".into(),
                     ..Default::default()
                 }
-                .into(),
-            ]
+                .into()],
+                ..Default::default()
+            }
+            .into()]
         }
     }
 

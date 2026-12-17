@@ -1,5 +1,5 @@
-//! A blocking facade over the parts of zbus's async API that the synchronous
-//! tests use.
+//! A synchronous facade over the parts of zbus's async API that the test
+//! assertions use.
 //!
 //! zbus 6 removed `zbus::blocking`. Each call here is polled to completion with
 //! a plain executor, not `zbus::block_on`: with zbus's `tokio` feature on (the
@@ -9,13 +9,12 @@
 //! a connection runs on zbus's default runtime instead, whose helper thread
 //! keeps serving it in the background.
 
-#![allow(dead_code)] // shared by every test binary; each uses a different subset
-
 use std::time::Duration;
 
 use futures_executor::block_on;
 use futures_util::StreamExt;
-use zbus::names::{BusName, InterfaceName, MemberName, WellKnownName};
+use zbus::names::WellKnownName;
+use zbus::names::{BusName, InterfaceName, MemberName};
 use zbus::object_server::Interface;
 use zbus::{Message, ObjectPath};
 

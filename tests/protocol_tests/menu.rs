@@ -1,0 +1,618 @@
+use std::collections::HashMap;
+
+use zbus::OwnedVariant;
+
+use crate::support::dbus::{
+    decode_layout, find_layout_by_label, menu_proxy, message_body, properties, session_connection,
+    spawn_signal_waiter, wait_until, Connection, LayoutTuple, DEFAULT_TIMEOUT, MENU_INTERFACE,
+    MENU_PATH,
+};
+use crate::support::env::{wait_for_item_registration, Env, SpawnOptions, Watcher};
+use crate::support::fixtures::{snapshot_events, CallbackProbe, TestTray};
+
+pub fn dbusmenu<E: Env>() {
+    let env = E::new();
+    let watcher = Watcher::start(true, None);
+    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray");
+    let handle = env
+        .spawn_tray(tray, SpawnOptions::default())
+        .expect("tray should start");
+    let service_name = wait_for_item_registration(&watcher, DEFAULT_TIMEOUT);
+    {
+        let connection = session_connection();
+        dbusmenu_assertions(&connection, &service_name, &events);
+    }
+
+    let items_properties_updated = {
+        spawn_signal_waiter(
+            &service_name,
+            MENU_PATH,
+            MENU_INTERFACE,
+            "ItemsPropertiesUpdated",
+        )
+    };
+    env.update_tray(&handle, |tray| {
+        tray.standard_label = "Open updated".into();
+        tray.checkmark_checked = false;
+    })
+    .expect("tray should still be alive for updates");
+    {
+        let (updated_props, removed_props): (
+            Vec<(i32, HashMap<String, OwnedVariant>)>,
+            Vec<(i32, Vec<String>)>,
+        ) = message_body(items_properties_updated.wait(DEFAULT_TIMEOUT));
+        assert!(removed_props.is_empty());
+        let updated_props: Vec<_> = updated_props.into_iter().collect();
+        assert_eq!(
+            updated_props,
+            vec![
+                (1, properties! { "label" => "Open updated" }),
+                (2, properties! { "toggle-state" => 0_i32 }),
+            ]
+        );
+    };
+
+    let layout_updated = {
+        spawn_signal_waiter(
+            &service_name,
+            MENU_PATH,
+            MENU_INTERFACE,
+            "LayoutUpdated",
+        )
+    };
+    env.update_tray(&handle, |tray| {
+        tray.include_extra_item = true;
+    })
+    .expect("tray should still be alive for layout updates");
+    let (revision, root_children_before, submenu_id) = {
+        let (revision, parent): (u32, i32) = message_body(layout_updated.wait(DEFAULT_TIMEOUT));
+        assert_eq!(parent, 0);
+        assert!(revision > 0);
+
+        let connection = session_connection();
+        let proxy = menu_proxy(&connection, &service_name);
+        let (_, layout_all): (u32, LayoutTuple) = proxy
+            .call("GetLayout", &(0_i32, -1_i32, Vec::<String>::new()))
+            .unwrap();
+        let layout_all = decode_layout(layout_all);
+        assert!(find_layout_by_label(&layout_all, "Extra").is_some());
+
+        let submenu_id = find_layout_by_label(&layout_all, "More")
+            .expect("submenu should exist")
+            .id;
+        let root_children_before: Vec<i32> =
+            layout_all.children.iter().map(|child| child.id).collect();
+        (revision, root_children_before, submenu_id)
+    };
+
+    let layout_updated = {
+        spawn_signal_waiter(
+            &service_name,
+            MENU_PATH,
+            MENU_INTERFACE,
+            "LayoutUpdated",
+        )
+    };
+    env.update_tray(&handle, |tray| {
+        tray.extra_submenu_child = true;
+    })
+    .expect("tray should still be alive for submenu layout updates");
+    {
+        let (submenu_revision, parent): (u32, i32) =
+            message_body(layout_updated.wait(DEFAULT_TIMEOUT));
+        assert_eq!(
+            parent, submenu_id,
+            "only the changed submenu should be announced"
+        );
+        assert!(submenu_revision > revision);
+
+        let connection = session_connection();
+        let proxy = menu_proxy(&connection, &service_name);
+        let (_, submenu_layout): (u32, LayoutTuple) = proxy
+            .call("GetLayout", &(submenu_id, -1_i32, Vec::<String>::new()))
+            .unwrap();
+        let submenu_layout = decode_layout(submenu_layout);
+        assert!(find_layout_by_label(&submenu_layout, "Nested extra").is_some());
+
+        let (_, layout_all_after): (u32, LayoutTuple) = proxy
+            .call("GetLayout", &(0_i32, -1_i32, Vec::<String>::new()))
+            .unwrap();
+        let layout_all_after = decode_layout(layout_all_after);
+        let root_children_after: Vec<i32> = layout_all_after
+            .children
+            .iter()
+            .map(|child| child.id)
+            .collect();
+        assert_eq!(
+            root_children_before, root_children_after,
+            "root-level item ids must stay stable"
+        );
+    };
+
+    env.shutdown_tray(&handle);
+    watcher.close();
+}
+
+/// When `Tray::menu_about_to_show` modifies the menu, `AboutToShow(0)` must
+/// return `false` (Qt workaround: libdbusmenu does not respect the return
+/// value; signals are used instead). The change must be reflected in `GetLayout`.
+///
+/// `AboutToShowGroup` must report an empty `updatesNeeded` list.
+pub fn menu_about_to_show_dynamic<E: Env>() {
+    let env = E::new();
+    let watcher = Watcher::start(true, None);
+    let (mut tray, _events) = TestTray::<false>::new("runtime-protocol-tray");
+    tray.menu_about_to_show_extra = true;
+    let handle = env
+        .spawn_tray(tray, SpawnOptions::default())
+        .expect("tray should start");
+    let service_name = wait_for_item_registration(&watcher, DEFAULT_TIMEOUT);
+
+    {
+        let connection = session_connection();
+        let proxy = menu_proxy(&connection, &service_name);
+
+        // First call: menu changes (include_extra_item toggles from false to true)
+        let needs_update: bool = proxy.call("AboutToShow", &(0_i32,)).unwrap();
+        assert!(
+            !needs_update,
+            "AboutToShow(0) should return false (Qt workaround)"
+        );
+
+        // Verify Extra item is now in the layout
+        let (_, layout): (u32, LayoutTuple) = proxy
+            .call("GetLayout", &(0_i32, -1_i32, Vec::<String>::new()))
+            .unwrap();
+        let layout = decode_layout(layout);
+        assert!(
+            find_layout_by_label(&layout, "Extra").is_some(),
+            "Extra item should appear after AboutToShow"
+        );
+
+        // Second call: menu changes back (include_extra_item toggles from true to false)
+        let needs_update: bool = proxy.call("AboutToShow", &(0_i32,)).unwrap();
+        assert!(
+            !needs_update,
+            "AboutToShow(0) should return false (Qt workaround)"
+        );
+
+        // AboutToShowGroup with root - always returns empty updatesNeeded
+        // Reset state first by calling once more so include_extra_item goes false→true
+        let _: bool = proxy.call("AboutToShow", &(0_i32,)).unwrap();
+        // Now call AboutToShowGroup
+        let (updates_needed, id_errors): (Vec<i32>, Vec<i32>) =
+            proxy.call("AboutToShowGroup", &(vec![0_i32],)).unwrap();
+        assert!(
+            updates_needed.is_empty(),
+            "updatesNeeded should be empty (Qt workaround)"
+        );
+        assert!(id_errors.is_empty());
+    };
+
+    env.shutdown_tray(&handle);
+    watcher.close();
+}
+
+pub fn menu_item_optional_properties<E: Env>() {
+    let env = E::new();
+    let watcher = Watcher::start(true, None);
+    let (mut tray, _) = TestTray::<false>::new("runtime-protocol-tray");
+    tray.standard_enabled = false;
+    tray.standard_visible = false;
+    tray.include_separator = true;
+    let handle = env
+        .spawn_tray(tray, SpawnOptions::default())
+        .expect("tray should start");
+    let service_name = wait_for_item_registration(&watcher, DEFAULT_TIMEOUT);
+    {
+        let connection = session_connection();
+        let proxy = menu_proxy(&connection, &service_name);
+        let (_, layout): (u32, LayoutTuple) = proxy
+            .call("GetLayout", &(0_i32, -1_i32, Vec::<String>::new()))
+            .unwrap();
+        let layout = decode_layout(layout);
+
+        let standard = find_layout_by_label(&layout, "Open").expect("standard item should exist");
+        assert_eq!(
+            standard.properties,
+            properties! {
+                "label" => "Open",
+                "enabled" => false,
+                "visible" => false,
+                "icon-name" => "open-icon",
+                "icon-data" => vec![1_u8, 2, 3, 4],
+                "shortcut" => vec![vec!["Control".to_string(), "O".to_string()]],
+                "disposition" => "informative",
+            }
+        );
+
+        let separator = layout
+            .children
+            .iter()
+            .find(|node| {
+                node.properties
+                    .get("type")
+                    .and_then(|v| v.clone().try_into().ok())
+                    == Some("separator".to_string())
+            })
+            .expect("separator item should exist in the menu");
+        assert_eq!(separator.properties, properties! { "type" => "separator" });
+    };
+
+    env.shutdown_tray(&handle);
+    watcher.close();
+}
+
+pub fn about_to_show_implemented_counter<E: Env>() {
+    let env = E::new();
+    use std::cell::Cell;
+
+    struct Tray(Cell<usize>);
+
+    impl ksni::Tray for Tray {
+        fn id(&self) -> String {
+            "about-to-show-counter".into()
+        }
+        fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+            self.0.set(self.0.get() + 1);
+            vec![]
+        }
+        fn menu_about_to_show(&mut self) {
+            // Override: do nothing, so NO_ABOUT_TO_SHOW is false
+        }
+    }
+
+    let watcher = Watcher::start(true, None);
+    let tray = Tray(Cell::new(0));
+    let handle = env
+        .spawn_tray(tray, SpawnOptions::default())
+        .expect("tray should start");
+    let service_name = wait_for_item_registration(&watcher, DEFAULT_TIMEOUT);
+
+    assert_eq!(env.update_tray(&handle, |t| t.0.get()).unwrap(), 1);
+
+    {
+        let connection = session_connection();
+        let proxy = menu_proxy(&connection, &service_name);
+        let _: bool = proxy.call("AboutToShow", &(0_i32,)).unwrap();
+    };
+
+    // Counter increased by 1 more than the not-implemented case:
+    // init(1) + first handle.update side-effect(→2) + AboutToShow triggers update_menu(→3)
+    assert_eq!(env.update_tray(&handle, |t| t.0.get()).unwrap(), 3);
+
+    env.shutdown_tray(&handle);
+    watcher.close();
+}
+
+pub fn about_to_show_not_implemented_counter<E: Env>() {
+    let env = E::new();
+    use std::cell::Cell;
+
+    struct Tray(Cell<usize>);
+
+    impl ksni::Tray for Tray {
+        fn id(&self) -> String {
+            "about-to-show-counter".into()
+        }
+        fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+            self.0.set(self.0.get() + 1);
+            vec![]
+        }
+        // menu_about_to_show not overridden — uses default impl which sets NO_ABOUT_TO_SHOW
+    }
+
+    let watcher = Watcher::start(true, None);
+    let tray = Tray(Cell::new(0));
+    let handle = env
+        .spawn_tray(tray, SpawnOptions::default())
+        .expect("tray should start");
+    let service_name = wait_for_item_registration(&watcher, DEFAULT_TIMEOUT);
+
+    assert_eq!(env.update_tray(&handle, |t| t.0.get()).unwrap(), 1);
+
+    {
+        let connection = session_connection();
+        let proxy = menu_proxy(&connection, &service_name);
+        let _: bool = proxy.call("AboutToShow", &(0_i32,)).unwrap();
+    };
+
+    // Counter stays the same as before AboutToShow:
+    // init(1) + first handle.update side-effect(→2) + AboutToShow does NOT trigger update_menu(→2)
+    assert_eq!(env.update_tray(&handle, |t| t.0.get()).unwrap(), 2);
+
+    env.shutdown_tray(&handle);
+    watcher.close();
+}
+
+fn dbusmenu_assertions(connection: &Connection, service_name: &str, events: &CallbackProbe) {
+    let proxy = menu_proxy(connection, service_name);
+
+    let version: u32 = proxy.get_property("Version").unwrap();
+    let text_direction: String = proxy.get_property("TextDirection").unwrap();
+    let status: String = proxy.get_property("Status").unwrap();
+    let icon_theme_path: Vec<String> = proxy.get_property("IconThemePath").unwrap();
+
+    assert_eq!(version, 3);
+    assert_eq!(text_direction, "ltr");
+    assert_eq!(status, "normal");
+    assert_eq!(icon_theme_path, vec!["/tmp/mock-icons".to_string()]);
+
+    let (_, layout_all): (u32, LayoutTuple) = proxy
+        .call("GetLayout", &(0_i32, -1_i32, Vec::<String>::new()))
+        .unwrap();
+    let layout_all = decode_layout(layout_all);
+    assert_eq!(layout_all.id, 0);
+    assert_eq!(
+        layout_all.properties,
+        properties! { "children-display" => "submenu" }
+    );
+    assert_eq!(layout_all.children.len(), 5);
+
+    let standard = find_layout_by_label(&layout_all, "Open").expect("standard item should exist");
+    assert_eq!(
+        standard.properties,
+        properties! {
+            "label" => "Open",
+            "icon-name" => "open-icon",
+            "icon-data" => vec![1_u8, 2, 3, 4],
+            "shortcut" => vec![vec!["Control".to_string(), "O".to_string()]],
+            "disposition" => "informative",
+        }
+    );
+
+    let checkmark =
+        find_layout_by_label(&layout_all, "Pinned").expect("checkmark item should exist");
+    assert_eq!(
+        checkmark.properties,
+        properties! {
+            "label" => "Pinned",
+            "toggle-type" => "checkmark",
+            "toggle-state" => 1_i32,
+        }
+    );
+
+    let submenu = find_layout_by_label(&layout_all, "More").expect("submenu should exist");
+    assert_eq!(
+        submenu.properties,
+        properties! {
+            "label" => "More",
+            "children-display" => "submenu",
+        }
+    );
+    assert_eq!(submenu.children.len(), 1);
+    assert_eq!(
+        submenu.children[0].properties,
+        properties! { "label" => "Nested" }
+    );
+
+    let radio_a = find_layout_by_label(&layout_all, "Mode A").expect("radio item A should exist");
+    let radio_b = find_layout_by_label(&layout_all, "Mode B").expect("radio item B should exist");
+    assert_eq!(
+        radio_a.properties,
+        properties! {
+            "label" => "Mode A",
+            "toggle-type" => "radio",
+            "toggle-state" => 0_i32,
+        }
+    );
+    assert_eq!(
+        radio_b.properties,
+        properties! {
+            "label" => "Mode B",
+            "toggle-type" => "radio",
+            "toggle-state" => 1_i32,
+            "disposition" => "warning",
+        }
+    );
+
+    let (_, layout_zero): (u32, LayoutTuple) = proxy
+        .call("GetLayout", &(0_i32, 0_i32, Vec::<String>::new()))
+        .unwrap();
+    assert!(decode_layout(layout_zero).children.is_empty());
+
+    let (_, layout_one): (u32, LayoutTuple) = proxy
+        .call("GetLayout", &(0_i32, 1_i32, Vec::<String>::new()))
+        .unwrap();
+    let layout_one = decode_layout(layout_one);
+    let one_submenu = find_layout_by_label(&layout_one, "More").expect("submenu should exist");
+    assert!(one_submenu.children.is_empty());
+
+    let group_all: Vec<(i32, HashMap<String, OwnedVariant>)> = proxy
+        .call(
+            "GetGroupProperties",
+            &(Vec::<i32>::new(), Vec::<String>::new()),
+        )
+        .unwrap();
+    assert_eq!(group_all.len(), 7);
+    assert_eq!(group_all[0].0, 0);
+    assert_eq!(
+        group_all[0].1,
+        properties! { "children-display" => "submenu" }
+    );
+
+    let filtered: Vec<(i32, HashMap<String, OwnedVariant>)> = proxy
+        .call(
+            "GetGroupProperties",
+            &(vec![standard.id], vec!["label".to_string()]),
+        )
+        .unwrap();
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].1, properties! { "label" => "Open" });
+
+    let label_value: OwnedVariant = proxy
+        .call("GetProperty", &(standard.id, "label".to_string()))
+        .unwrap();
+    let label_value: String = label_value.try_into().unwrap();
+    assert_eq!(label_value, "Open".to_string());
+    assert!(format!(
+        "{:?}",
+        proxy
+            .call::<_, _, OwnedVariant>("GetProperty", &(999_i32, "label".to_string()))
+            .expect_err("invalid item ids must fail")
+    )
+    .contains("InvalidArgs"));
+    assert!(format!(
+        "{:?}",
+        proxy
+            .call::<_, _, OwnedVariant>("GetProperty", &(standard.id, "missing".to_string()))
+            .expect_err("invalid property names must fail")
+    )
+    .contains("InvalidArgs"));
+
+    proxy
+        .call::<_, _, ()>(
+            "Event",
+            &(
+                checkmark.id,
+                "clicked".to_string(),
+                OwnedVariant::from(0_u8),
+                0_u32,
+            ),
+        )
+        .unwrap();
+    wait_until(
+        DEFAULT_TIMEOUT,
+        || {
+            snapshot_events(events)
+                .menu_clicks
+                .iter()
+                .any(|entry| entry == "checkmark")
+        },
+        "checkmark click",
+    );
+    let toggle_state: OwnedVariant = proxy
+        .call("GetProperty", &(checkmark.id, "toggle-state".to_string()))
+        .unwrap();
+    let toggle_state: i32 = toggle_state.try_into().unwrap();
+    assert_eq!(toggle_state, 0);
+
+    assert!(format!(
+        "{:?}",
+        proxy
+            .call::<_, _, ()>(
+                "Event",
+                &(
+                    0_i32,
+                    "clicked".to_string(),
+                    OwnedVariant::from(0_u8),
+                    0_u32
+                )
+            )
+            .expect_err("root menu clicks must fail")
+    )
+    .contains("InvalidArgs"));
+    assert!(format!(
+        "{:?}",
+        proxy
+            .call::<_, _, ()>(
+                "Event",
+                &(
+                    999_i32,
+                    "clicked".to_string(),
+                    OwnedVariant::from(0_u8),
+                    0_u32
+                )
+            )
+            .expect_err("invalid menu ids must fail")
+    )
+    .contains("InvalidArgs"));
+
+    let before_hover = snapshot_events(events).menu_clicks.len();
+    for event_name in ["hovered", "opened", "closed", "x-test-custom"] {
+        proxy
+            .call::<_, _, ()>(
+                "Event",
+                &(
+                    standard.id,
+                    event_name.to_string(),
+                    OwnedVariant::from(0_u8),
+                    0_u32,
+                ),
+            )
+            .unwrap();
+    }
+    assert_eq!(snapshot_events(events).menu_clicks.len(), before_hover);
+
+    assert!(format!(
+        "{:?}",
+        proxy
+            .call::<_, _, Vec<i32>>(
+                "EventGroup",
+                &(Vec::<(i32, String, OwnedVariant, u32)>::new(),)
+            )
+            .expect_err("empty EventGroup calls must fail")
+    )
+    .contains("InvalidArgs"));
+
+    let not_found: Vec<i32> = proxy
+        .call(
+            "EventGroup",
+            &(vec![
+                (
+                    999_i32,
+                    "clicked".to_string(),
+                    OwnedVariant::from(0_u8),
+                    0_u32,
+                ),
+                (
+                    checkmark.id,
+                    "clicked".to_string(),
+                    OwnedVariant::from(0_u8),
+                    0_u32,
+                ),
+            ],),
+        )
+        .unwrap();
+    assert_eq!(not_found, vec![999]);
+    assert!(format!(
+        "{:?}",
+        proxy
+            .call::<_, _, Vec<i32>>(
+                "EventGroup",
+                &(vec![(
+                    999_i32,
+                    "clicked".to_string(),
+                    OwnedVariant::from(0_u8),
+                    0_u32
+                )],),
+            )
+            .expect_err("all-invalid EventGroup calls must fail")
+    )
+    .contains("InvalidArgs"));
+
+    let about_to_show: bool = proxy.call("AboutToShow", &(standard.id,)).unwrap();
+    assert!(!about_to_show);
+    assert!(format!(
+        "{:?}",
+        proxy
+            .call::<_, _, bool>("AboutToShow", &(999_i32,))
+            .expect_err("invalid AboutToShow ids must fail")
+    )
+    .contains("InvalidArgs"));
+
+    let (updates_needed, id_errors): (Vec<i32>, Vec<i32>) = proxy
+        .call("AboutToShowGroup", &(vec![standard.id, 999_i32],))
+        .unwrap();
+    assert!(updates_needed.is_empty());
+    assert_eq!(id_errors, vec![999]);
+    assert!(format!(
+        "{:?}",
+        proxy
+            .call::<_, _, (Vec<i32>, Vec<i32>)>("AboutToShowGroup", &(vec![999_i32],))
+            .expect_err("all-invalid AboutToShowGroup ids must fail")
+    )
+    .contains("InvalidArgs"));
+
+    // Root AboutToShow returns false when the tray does not modify its menu
+    let about_to_show_root: bool = proxy.call("AboutToShow", &(0_i32,)).unwrap();
+    assert!(!about_to_show_root);
+
+    // AboutToShowGroup with root + invalid id: root returns Some(false) → unchanged,
+    // invalid returns None → error, so changed is empty and id_errors contains the bad id
+    let (updates_needed, id_errors): (Vec<i32>, Vec<i32>) = proxy
+        .call("AboutToShowGroup", &(vec![0_i32, 999_i32],))
+        .unwrap();
+    assert!(updates_needed.is_empty());
+    assert_eq!(id_errors, vec![999]);
+}

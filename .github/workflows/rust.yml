@@ -12,7 +12,9 @@ jobs:
         rust: [stable, nightly]
         feature-flags:
           - '' # default features (tokio)
+          - 'blocking' # blocking with tokio backend
           - '--no-default-features --features zruntime' # zruntime only
+          - '--no-default-features --features zruntime, blocking' # blocking with zruntime backend
           - '--all-features'
         include:
         # Allow failures on nightly

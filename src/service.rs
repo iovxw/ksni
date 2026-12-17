@@ -673,7 +673,19 @@ impl<T: Tray> State<T> {
             "clicked" => {
                 (entry.item.on_clicked)(&mut self.tray, token);
                 if do_update {
-                    self.update(&conn).await?;
+                    self.update(conn).await?;
+                }
+            }
+            "opened" => {
+                (entry.item.on_opened)(&mut self.tray);
+                if do_update {
+                    self.update(conn).await?;
+                }
+            }
+            "closed" => {
+                (entry.item.on_closed)(&mut self.tray);
+                if do_update {
+                    self.update(conn).await?;
                 }
             }
             _ => (),
@@ -703,6 +715,14 @@ impl<T: Tray> State<T> {
             match event.as_str() {
                 "clicked" => {
                     (entry.item.on_clicked)(&mut self.tray, tokens.next());
+                    changed = true;
+                }
+                "opened" => {
+                    (entry.item.on_opened)(&mut self.tray);
+                    changed = true;
+                }
+                "closed" => {
+                    (entry.item.on_closed)(&mut self.tray);
                     changed = true;
                 }
                 _ => {}

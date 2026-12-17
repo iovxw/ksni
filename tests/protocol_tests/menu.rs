@@ -313,6 +313,222 @@ pub fn about_to_show_not_implemented_counter<E: Env>() {
     watcher.close();
 }
 
+fn wait_for_submenu_id(watcher: &Watcher, label: &str) -> (String, i32) {
+    let connection = session_connection();
+    let deadline = std::time::Instant::now() + DEFAULT_TIMEOUT;
+    loop {
+        for name in watcher.registered_items() {
+            let proxy = menu_proxy(&connection, &name);
+            if let Ok((_, layout)) = proxy.call::<_, _, (u32, LayoutTuple)>(
+                "GetLayout",
+                &(0_i32, -1_i32, Vec::<String>::new()),
+            ) {
+                let layout = decode_layout(layout);
+                if let Some(node) = find_layout_by_label(&layout, label) {
+                    return (name, node.id);
+                }
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for menu containing {label}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+pub fn submenu_about_to_show_dynamic<E: Env>() {
+    let env = E::new();
+    let watcher = Watcher::start(true, None);
+
+    struct Tray {
+        extra: bool,
+    }
+
+    impl ksni::Tray for Tray {
+        fn id(&self) -> String {
+            "submenu-about-to-show".into()
+        }
+
+        fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+            use ksni::menu::*;
+            let mut submenu = vec![
+                StandardItem {
+                    label: "Child".into(),
+                    ..Default::default()
+                }
+                .into(),
+            ];
+            if self.extra {
+                submenu.push(
+                    StandardItem {
+                        label: "Extra".into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
+            vec![
+                Submenu {
+                    label: "More".into(),
+                    about_to_show: Box::new(|tray: &mut Self| {
+                        tray.extra = !tray.extra;
+                    }),
+                    submenu,
+                    ..Default::default()
+                }
+                .into(),
+            ]
+        }
+    }
+
+    let handle = env
+        .spawn_tray(Tray { extra: false }, SpawnOptions::default())
+        .expect("tray should start");
+    let (service_name, submenu_id) = wait_for_submenu_id(&watcher, "More");
+
+    {
+        let connection = session_connection();
+        let proxy = menu_proxy(&connection, &service_name);
+
+        let needs_update: bool = proxy.call("AboutToShow", &(submenu_id,)).unwrap();
+        assert!(!needs_update, "AboutToShow should return false (Qt workaround)");
+
+        let (_, layout): (u32, LayoutTuple) = proxy
+            .call("GetLayout", &(submenu_id, -1_i32, Vec::<String>::new()))
+            .unwrap();
+        let layout = decode_layout(layout);
+        assert!(find_layout_by_label(&layout, "Extra").is_some());
+    }
+
+    env.shutdown_tray(&handle);
+    watcher.close();
+}
+
+pub fn submenu_about_to_show_group<E: Env>() {
+    let env = E::new();
+    let watcher = Watcher::start(true, None);
+
+    struct Tray {
+        extra: bool,
+    }
+
+    impl ksni::Tray for Tray {
+        fn id(&self) -> String {
+            "submenu-about-to-show-group".into()
+        }
+
+        fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+            use ksni::menu::*;
+            let mut submenu = vec![
+                StandardItem {
+                    label: "Child".into(),
+                    ..Default::default()
+                }
+                .into(),
+            ];
+            if self.extra {
+                submenu.push(
+                    StandardItem {
+                        label: "Extra".into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
+            vec![
+                Submenu {
+                    label: "More".into(),
+                    about_to_show: Box::new(|tray: &mut Self| {
+                        tray.extra = !tray.extra;
+                    }),
+                    submenu,
+                    ..Default::default()
+                }
+                .into(),
+            ]
+        }
+    }
+
+    let handle = env
+        .spawn_tray(Tray { extra: false }, SpawnOptions::default())
+        .expect("tray should start");
+    let (service_name, submenu_id) = wait_for_submenu_id(&watcher, "More");
+
+    {
+        let connection = session_connection();
+        let proxy = menu_proxy(&connection, &service_name);
+
+        let (updates_needed, id_errors): (Vec<i32>, Vec<i32>) = proxy
+            .call("AboutToShowGroup", &(vec![submenu_id],))
+            .unwrap();
+        assert!(updates_needed.is_empty());
+        assert!(id_errors.is_empty());
+
+        let (_, layout): (u32, LayoutTuple) = proxy
+            .call("GetLayout", &(submenu_id, -1_i32, Vec::<String>::new()))
+            .unwrap();
+        let layout = decode_layout(layout);
+        assert!(find_layout_by_label(&layout, "Extra").is_some());
+    }
+
+    env.shutdown_tray(&handle);
+    watcher.close();
+}
+
+pub fn submenu_about_to_show_not_implemented_counter<E: Env>() {
+    let env = E::new();
+    use std::cell::Cell;
+
+    struct Tray(Cell<usize>);
+
+    impl ksni::Tray for Tray {
+        fn id(&self) -> String {
+            "submenu-about-to-show-counter".into()
+        }
+
+        fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+            use ksni::menu::*;
+            self.0.set(self.0.get() + 1);
+            vec![
+                Submenu {
+                    label: "More".into(),
+                    submenu: vec![
+                        StandardItem {
+                            label: "Child".into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                    ],
+                    ..Default::default()
+                }
+                .into(),
+            ]
+        }
+    }
+
+    let watcher = Watcher::start(true, None);
+    let tray = Tray(Cell::new(0));
+    let handle = env
+        .spawn_tray(tray, SpawnOptions::default())
+        .expect("tray should start");
+    let (service_name, submenu_id) = wait_for_submenu_id(&watcher, "More");
+
+    assert_eq!(env.update_tray(&handle, |t| t.0.get()).unwrap(), 1);
+
+    {
+        let connection = session_connection();
+        let proxy = menu_proxy(&connection, &service_name);
+        let _: bool = proxy.call("AboutToShow", &(submenu_id,)).unwrap();
+    }
+
+    // init(1) + first handle.update side-effect(→2) + AboutToShow does NOT trigger update_menu(→2)
+    assert_eq!(env.update_tray(&handle, |t| t.0.get()).unwrap(), 2);
+
+    env.shutdown_tray(&handle);
+    watcher.close();
+}
+
 fn dbusmenu_assertions(connection: &Connection, service_name: &str, events: &CallbackProbe) {
     let proxy = menu_proxy(connection, service_name);
 

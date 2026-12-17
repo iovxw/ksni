@@ -173,6 +173,9 @@ pub(crate) async fn run<T: Tray>(
                         }
                     }
                 }
+                else => {
+                    break;
+                }
             }
         }
     };

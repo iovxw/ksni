@@ -46,16 +46,69 @@ pub async fn sleep(duration: Duration) {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! select {
-        ($($patten:pat = $exp:expr => $blk:block)*) => {
-            futures_util::select! {
-                $( v = futures_util::FutureExt::fuse($exp) => {
-                    #[allow(irrefutable_let_patterns)]
-                    let $patten = v else { continue };
-                    $blk
-                } )*
-            }
-        };
-    }
+    // Normalize the branches into `(pattern = expression => block)` groups so
+    // that a trailing `else => block` can be parsed unambiguously.
+    (@parse [$($branches:tt)*] , $($rest:tt)*) => {
+        $crate::select!(@parse [$($branches)*] $($rest)*)
+    };
+
+    (@parse [$($branches:tt)*] else => $else:block) => {
+        $crate::select!(@impl [$else] $($branches)*)
+    };
+
+    (@parse [$($branches:tt)*] $pat:pat = $exp:expr => $blk:block $($rest:tt)*) => {
+        $crate::select!(@parse [$($branches)* ($pat = $exp => $blk)] $($rest)*)
+    };
+
+    (@parse [$($branches:tt)*]) => {
+        compile_error!("select! requires an `else => { ... }` branch");
+    };
+
+    (@impl [$else:block] $(($pat:pat = $exp:expr => $blk:block))*) => {{
+        // the &remaining crossed .await point
+        // requires Send + Sync, just use atomic
+        let remaining = ::std::sync::atomic::AtomicUsize::new(
+            0usize $(+ { let _ = stringify!($pat); 1usize })*
+        );
+
+        futures_util::select! {
+            $( value = futures_util::FutureExt::fuse(async {
+                let value = ($exp).await;
+
+                #[allow(unused_variables)]
+                let matched = matches!(&value, $pat);
+                if !matched {
+                    // The last branch to fail triggers the `else` handler.
+                    if remaining.fetch_sub(
+                        1,
+                        ::std::sync::atomic::Ordering::Relaxed,
+                    ) == 1 {
+                        return Err(());
+                    }
+
+                    // Keep this branch from being selected again in this
+                    // `select!` invocation while the remaining branches wait.
+                    futures_util::future::pending::<()>().await;
+                }
+
+                Ok(value)
+            }) => {
+                match value {
+                    Ok(value) => {
+                        #[allow(irrefutable_let_patterns)]
+                        let $pat = value else { unreachable!() };
+                        $blk
+                    }
+                    Err(()) => $else,
+                }
+            } )*
+        }
+    }};
+
+    ($($tt:tt)*) => {
+        $crate::select!(@parse [] $($tt)*)
+    };
+}
 pub use crate::select;
 
 pub mod mpsc {

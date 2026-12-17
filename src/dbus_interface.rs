@@ -69,6 +69,9 @@ impl Context {
                 _ = &mut timeout => {
                     break;
                 }
+                else => {
+                    unreachable!("both patterns are irrefutable")
+                }
             }
         }
         tokens

@@ -109,9 +109,15 @@ pub struct StandardItem<T> {
     /// the last character in the string) indicates that the following
     /// character is the access key.
     pub label: String,
-    /// Description of the item for assistive technology such as screen
-    /// readers, sent as the DBusMenu `accessible-desc` property.
-    /// An empty string (the default) sends nothing.
+    /// Provide a textual description of any information that the icon may
+    /// convey. The contents of this property are passed through to
+    /// assistive technologies such as the Orca screen reader. The contents
+    /// of this property will not be visible in the menu item. If this
+    /// property is set, Orca will use this property instead of the label
+    /// property.
+    ///
+    /// This property is defined in libdbusmenu but is not part of the
+    /// DBusMenu specification XML, so it may not be widely supported.
     pub accessible_desc: String,
     /// Whether the item can be activated or not.
     pub enabled: bool,
@@ -227,9 +233,15 @@ pub struct Submenu<T> {
     /// the last character in the string) indicates that the following
     /// character is the access key.
     pub label: String,
-    /// Description of the item for assistive technology such as screen
-    /// readers, sent as the DBusMenu `accessible-desc` property.
-    /// An empty string (the default) sends nothing.
+    /// Provide a textual description of any information that the icon may
+    /// convey. The contents of this property are passed through to
+    /// assistive technologies such as the Orca screen reader. The contents
+    /// of this property will not be visible in the menu item. If this
+    /// property is set, Orca will use this property instead of the label
+    /// property.
+    ///
+    /// This property is defined in libdbusmenu but is not part of the
+    /// DBusMenu specification XML, so it may not be widely supported.
     pub accessible_desc: String,
     /// Whether the item can be activated or not.
     pub enabled: bool,
@@ -324,9 +336,15 @@ pub struct CheckmarkItem<T> {
     /// the last character in the string) indicates that the following
     /// character is the access key.
     pub label: String,
-    /// Description of the item for assistive technology such as screen
-    /// readers, sent as the DBusMenu `accessible-desc` property.
-    /// An empty string (the default) sends nothing.
+    /// Provide a textual description of any information that the icon may
+    /// convey. The contents of this property are passed through to
+    /// assistive technologies such as the Orca screen reader. The contents
+    /// of this property will not be visible in the menu item. If this
+    /// property is set, Orca will use this property instead of the label
+    /// property.
+    ///
+    /// This property is defined in libdbusmenu but is not part of the
+    /// DBusMenu specification XML, so it may not be widely supported.
     pub accessible_desc: String,
     /// Whether the item can be activated or not.
     pub enabled: bool,

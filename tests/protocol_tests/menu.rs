@@ -604,3 +604,89 @@ fn dbusmenu_assertions(connection: &Connection, service_name: &str, events: &Cal
     assert!(updates_needed.is_empty());
     assert_eq!(id_errors, vec![999]);
 }
+
+pub fn submenu_open_close_callbacks<E: Env>() {
+    let env = E::new();
+    let _watcher = Watcher::start(true, None);
+    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray");
+    let handle = env
+        .spawn_tray(tray, SpawnOptions::default())
+        .expect("tray should start");
+    let service_name = wait_for_item_registration(&_watcher, DEFAULT_TIMEOUT);
+
+    let connection = session_connection();
+    let proxy = menu_proxy(&connection, &service_name);
+
+    let (_, layout): (u32, LayoutTuple) = proxy
+        .call("GetLayout", &(0_i32, -1_i32, Vec::<String>::new()))
+        .unwrap();
+    let layout = decode_layout(layout);
+    let submenu = find_layout_by_label(&layout, "More").expect("submenu should exist");
+
+    let before = snapshot_events(&events);
+    assert!(before.menu_opens.is_empty());
+    assert!(before.menu_closes.is_empty());
+
+    proxy
+        .call::<_, _, ()>(
+            "Event",
+            &(
+                submenu.id,
+                "opened".to_string(),
+                OwnedVariant::from(0_u8),
+                0_u32,
+            ),
+        )
+        .unwrap();
+    let after_open = snapshot_events(&events);
+    assert_eq!(after_open.menu_opens, vec!["submenu".to_string()]);
+    assert!(after_open.menu_closes.is_empty());
+    assert_eq!(after_open.menu_clicks, before.menu_clicks);
+
+    proxy
+        .call::<_, _, ()>(
+            "Event",
+            &(
+                submenu.id,
+                "closed".to_string(),
+                OwnedVariant::from(0_u8),
+                0_u32,
+            ),
+        )
+        .unwrap();
+    let after_close = snapshot_events(&events);
+    assert_eq!(after_close.menu_opens, vec!["submenu".to_string()]);
+    assert_eq!(after_close.menu_closes, vec!["submenu".to_string()]);
+
+    let not_found: Vec<i32> = proxy
+        .call(
+            "EventGroup",
+            &(vec![
+                (
+                    submenu.id,
+                    "opened".to_string(),
+                    OwnedVariant::from(0_u8),
+                    0_u32,
+                ),
+                (
+                    submenu.id,
+                    "closed".to_string(),
+                    OwnedVariant::from(0_u8),
+                    0_u32,
+                ),
+            ],),
+        )
+        .unwrap();
+    assert_eq!(not_found, Vec::<i32>::new());
+    let after_group = snapshot_events(&events);
+    assert_eq!(
+        after_group.menu_opens,
+        vec!["submenu".to_string(), "submenu".to_string()]
+    );
+    assert_eq!(
+        after_group.menu_closes,
+        vec!["submenu".to_string(), "submenu".to_string()]
+    );
+
+    env.shutdown_tray(&handle);
+}

@@ -85,6 +85,7 @@ protocol_suites! {
         xdg_activation_token_timeout,
         dbusmenu,
         menu_about_to_show_dynamic,
+        submenu_open_close_callbacks,
         non_standard_compatibility,
         #[cfg(feature = "ayatana")]
         ayatana_protocol,

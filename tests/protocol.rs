@@ -101,5 +101,8 @@ protocol_suites! {
         watcher_reregistration_failure,
         about_to_show_implemented_counter,
         about_to_show_not_implemented_counter,
+        submenu_about_to_show_dynamic,
+        submenu_about_to_show_group,
+        submenu_about_to_show_not_implemented_counter,
     }
 }

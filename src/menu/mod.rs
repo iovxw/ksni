@@ -263,8 +263,21 @@ pub struct Submenu<T> {
     /// How the menuitem feels the information it's displaying to the
     /// user should be presented.
     pub disposition: Disposition,
-    // /// Callback invoked when the submenu is about to show
-    // pub about_to_show: Box<dyn Fn(&mut T) + Send>,
+    /// Callback invoked when the submenu is about to show
+    ///
+    /// This is called when the host is prepare to show this submenu.
+    /// It can be used to update the submenu contents before the submenu is shown,
+    /// but some hosts may call this after or while the submenu is being displayed.
+    ///
+    /// The order relative to [`Self::open`] is not guaranteed.
+    ///
+    /// The primary purpose of this callback is to notify your application
+    /// that the submenu is about to be shown, so avoid blocking operations
+    /// here or the menu will freeze. Hand off work to your main application
+    /// logic (e.g., via channels; most unbounded channels provide a non-blocking send)
+    /// or `spawn` a new task and keep this handler lightweight. If you need to
+    /// update the tray after doing work elsewhere, call [`crate::Handle::update`].
+    pub about_to_show: Box<dyn Fn(&mut T) + Send>,
     /// Callback invoked when the submenu is opened
     ///
     /// The primary purpose of this callback is to notify your application
@@ -299,6 +312,10 @@ impl<T> fmt::Debug for Submenu<T> {
             .field("shortcut", &self.shortcut)
             .field("disposition", &self.disposition)
             .field(
+                "about_to_show",
+                &format_args!("<fn @ {:p}>", &*self.about_to_show as *const _),
+            )
+            .field(
                 "open",
                 &format_args!("<fn @ {:p}>", &*self.open as *const _),
             )
@@ -322,6 +339,9 @@ impl<T> Default for Submenu<T> {
             icon_data: Vec::default(),
             shortcut: Vec::default(),
             disposition: Disposition::Normal,
+            about_to_show: Box::new(|_: &mut T| {
+                let _ = crate::NO_ABOUT_TO_SHOW.try_with(|b| b.set(true));
+            }),
             open: Box::new(|_this: &mut T| {}),
             close: Box::new(|_this: &mut T| {}),
             submenu: Vec::default(),
@@ -349,6 +369,7 @@ impl<T> From<Submenu<T>> for RawMenuItem<T> {
             disposition: item.disposition,
             is_submenu: true,
             on_clicked: Box::new(move |_this: &mut T, _| {}),
+            on_about_to_show: item.about_to_show,
             on_opened: item.open,
             on_closed: item.close,
             ..Default::default()
@@ -687,6 +708,8 @@ pub(crate) struct RawMenuItem<T> {
     is_submenu: bool,
     /// Callback invoked when the item is clicked.
     pub on_clicked: Box<dyn Fn(&mut T, Option<String>) + Send>,
+    /// Callback invoked when the submenu is about to show.
+    pub on_about_to_show: Box<dyn Fn(&mut T) + Send>,
     /// Callback invoked when the submenu is opened.
     pub on_opened: Box<dyn Fn(&mut T) + Send>,
     /// Callback invoked when the submenu is closed.
@@ -1215,6 +1238,9 @@ impl<T> Default for RawMenuItem<T> {
             is_submenu: false,
             //submenu: Vec::default(),
             on_clicked: Box::new(|_this: &mut T, _| Default::default()),
+            on_about_to_show: Box::new(|_: &mut T| {
+                let _ = crate::NO_ABOUT_TO_SHOW.try_with(|b| b.set(true));
+            }),
             on_opened: Box::new(|_this: &mut T| {}),
             on_closed: Box::new(|_this: &mut T| {}),
         }

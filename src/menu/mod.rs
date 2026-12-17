@@ -153,9 +153,9 @@ pub struct StandardItem<T> {
     ///
     /// The primary purpose of this callback is to notify your application
     /// that the user activated this menu item, so avoid blocking operations
-    /// here or the menu will freeze. Hand off work to your main application
-    /// logic (e.g., via channels; most unbounded channels provide a non-blocking send)
-    /// or `spawn` a new task and keep this handler lightweight. If you need to
+    /// here or the menu will freeze. Hand off work to other places
+    /// (e.g., via channels; most unbounded channels provide a non-blocking send)
+    /// or `spawn` a new task and keep this callback lightweight. If you need to
     /// update the tray after doing work elsewhere, call [`crate::Handle::update`].
     ///
     /// See the [examples/realworld.rs] for typical usage patterns.
@@ -224,6 +224,12 @@ impl<T: 'static> From<StandardItem<T>> for RawMenuItem<T> {
 }
 
 /// Menu item, a container of another menu tree
+///
+/// Avoid blocking operations in callbacks or the menu will freeze. Hand off
+/// work to other places (e.g., via channels; most unbounded channels provide a
+/// non-blocking send) or `spawn` a new task and keep callbacks lightweight. If
+/// you need to update the tray after doing work elsewhere, call
+/// [`crate::Handle::update`].
 pub struct Submenu<T> {
     /// Text of the item, except that:
     /// -# two consecutive underscore characters "__" are displayed as a
@@ -270,31 +276,14 @@ pub struct Submenu<T> {
     /// but some hosts may call this after or while the submenu is being displayed.
     ///
     /// The order relative to [`Self::open`] is not guaranteed.
-    ///
-    /// The primary purpose of this callback is to notify your application
-    /// that the submenu is about to be shown, so avoid blocking operations
-    /// here or the menu will freeze. Hand off work to your main application
-    /// logic (e.g., via channels; most unbounded channels provide a non-blocking send)
-    /// or `spawn` a new task and keep this handler lightweight. If you need to
-    /// update the tray after doing work elsewhere, call [`crate::Handle::update`].
     pub about_to_show: Box<dyn Fn(&mut T) + Send>,
     /// Callback invoked when the submenu is opened
     ///
-    /// The primary purpose of this callback is to notify your application
-    /// that the user opened this submenu, so avoid blocking operations
-    /// here or the menu will freeze. Hand off work to your main application
-    /// logic (e.g., via channels; most unbounded channels provide a non-blocking send)
-    /// or `spawn` a new task and keep this handler lightweight. If you need to
-    /// update the tray after doing work elsewhere, call [`crate::Handle::update`].
+    /// Not all hosts implement this event.
     pub open: Box<dyn Fn(&mut T) + Send>,
     /// Callback invoked when the submenu is closed
     ///
-    /// The primary purpose of this callback is to notify your application
-    /// that the user closed this submenu, so avoid blocking operations
-    /// here or the menu will freeze. Hand off work to your main application
-    /// logic (e.g., via channels; most unbounded channels provide a non-blocking send)
-    /// or `spawn` a new task and keep this handler lightweight. If you need to
-    /// update the tray after doing work elsewhere, call [`crate::Handle::update`].
+    /// Not all hosts implement this event.
     pub close: Box<dyn Fn(&mut T) + Send>,
     /// List of submenu items
     pub submenu: Vec<MenuItem<T>>,
@@ -433,9 +422,9 @@ pub struct CheckmarkItem<T> {
     ///
     /// The primary purpose of this callback is to notify your application
     /// that the user activated this menu item, so avoid blocking operations
-    /// here or the menu will freeze. Hand off work to your main application
-    /// logic (e.g., via channels; most unbounded channels provide a non-blocking send)
-    /// or `spawn` a new task and keep this handler lightweight. If you need to
+    /// here or the menu will freeze. Hand off work to other places
+    /// (e.g., via channels; most unbounded channels provide a non-blocking send)
+    /// or `spawn` a new task and keep this callback lightweight. If you need to
     /// update the tray after doing work elsewhere, call [`crate::Handle::update`].
     ///
     /// # Examples
@@ -550,9 +539,9 @@ pub struct RadioGroup<T> {
     ///
     /// The primary purpose of this callback is to notify your application
     /// that the user activated this menu item, so avoid blocking operations
-    /// here or the menu will freeze. Hand off work to your main application
-    /// logic (e.g., via channels; most unbounded channels provide a non-blocking send)
-    /// or `spawn` a new task and keep this handler lightweight. If you need to
+    /// here or the menu will freeze. Hand off work to other places
+    /// (e.g., via channels; most unbounded channels provide a non-blocking send)
+    /// or `spawn` a new task and keep this callback lightweight. If you need to
     /// update the tray after doing work elsewhere, call [`crate::Handle::update`].
     ///
     /// # Examples

@@ -205,6 +205,52 @@ pub fn non_standard_compatibility<E: Env>() {
     watcher.close();
 }
 
+pub fn default_activate_no_update<E: Env>() {
+    let env = E::new();
+    use std::cell::Cell;
+
+    struct Tray(Cell<usize>);
+
+    impl ksni::Tray for Tray {
+        fn id(&self) -> String {
+            "default-activate-counter".into()
+        }
+
+        fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+            self.0.set(self.0.get() + 1);
+            Vec::new()
+        }
+    }
+
+    let watcher = Watcher::start(true, None);
+    let tray = Tray(Cell::new(0));
+    let handle = env
+        .spawn_tray(tray, SpawnOptions::default())
+        .expect("tray should start");
+    let service_name = wait_for_item_registration(&watcher, DEFAULT_TIMEOUT);
+
+    assert_eq!(env.update_tray(&handle, |t| t.0.get()).unwrap(), 1);
+
+    {
+        let connection = session_connection();
+        let proxy = sni_proxy(&connection, &service_name);
+        proxy.call::<_, _, ()>("Activate", &(1_i32, 2_i32)).unwrap();
+        proxy
+            .call::<_, _, ()>("SecondaryActivate", &(3_i32, 4_i32))
+            .unwrap();
+        proxy
+            .call::<_, _, ()>("Scroll", &(5_i32, "vertical"))
+            .unwrap();
+    }
+
+    // init(1) + first handle.update side-effect(→2)
+    // default activate/secondary_activate/scroll do NOT trigger update_menu(→2)
+    assert_eq!(env.update_tray(&handle, |t| t.0.get()).unwrap(), 2);
+
+    env.shutdown_tray(&handle);
+    watcher.close();
+}
+
 fn mutate_sni_properties(tray: &mut TestTray<false>) {
     tray.category = Category::Communications;
     tray.title = "Updated Mock Tray".into();

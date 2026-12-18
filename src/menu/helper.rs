@@ -263,6 +263,7 @@ impl<T: 'static> From<Node<T>> for MenuItem<T> {
                     shortcut,
                     disposition,
                     submenu: submenu_items,
+                    ..Default::default()
                 }
                 .into()
             }

@@ -296,6 +296,8 @@ pub trait Tray: Sized + Send + 'static {
     ///
     /// The root menu is the first level of the [`Self::menu`], not any [`menu::Submenu`].
     /// Use [`menu::Submenu::about_to_show`] for submenus.
+    /// 
+    /// The order relative to [`Self::menu_open`] is not guaranteed.
     fn menu_about_to_show(&mut self) {
         mark_default_impl();
     }

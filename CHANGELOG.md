@@ -18,6 +18,7 @@ BREAKING CHANGES
 - Event callbacks now wait for the XDG token before running
   - The wait can be limited by `xdg_token_timeout`
 - `SubMenu` -> `Submenu`
+- Reduce unnecessary tray/menu updates
 - Protocol: Minimal menu layout updates
   - `LayoutUpdated` is emitted for each submenu instead of the whole menu
   - The old behavior was a workaround for some broken hosts, they are fixed now
@@ -25,6 +26,8 @@ BREAKING CHANGES
 ## Added
 - `accessible_desc` on `StandardItem`, `CheckmarkItem` and `SubMenu`, so screen readers can describe an item beyond its label
 - `xdg_token_timeout` on `TrayMethods` and `TrayServiceBuilder` (async and blocking) to configure how long event callbacks wait for an XDG activation token. Defaults to 20ms.
+- `Tray::menu_open` `Tray::menu_close` `Submenu::open` `Submenu::close` 
+- `Submenu::about_to_show`
 
 ## Fixed
 - Empty submenus now set `children-display = "submenu"`

@@ -675,12 +675,22 @@ impl<T: Tray> State<T> {
                 }
             }
             "opened" => {
-                if crate::run_hook(|| (entry.item.on_opened)(&mut self.tray)) && do_update {
+                let changed = if id == 0 {
+                    crate::run_hook(|| self.tray.menu_open())
+                } else {
+                    crate::run_hook(|| (entry.item.on_opened)(&mut self.tray))
+                };
+                if changed && do_update {
                     self.update(conn).await?;
                 }
             }
             "closed" => {
-                if crate::run_hook(|| (entry.item.on_closed)(&mut self.tray)) && do_update {
+                let changed = if id == 0 {
+                    crate::run_hook(|| self.tray.menu_close())
+                } else {
+                    crate::run_hook(|| (entry.item.on_closed)(&mut self.tray))
+                };
+                if changed && do_update {
                     self.update(conn).await?;
                 }
             }
@@ -714,10 +724,18 @@ impl<T: Tray> State<T> {
                         crate::run_hook(|| (entry.item.on_clicked)(&mut self.tray, tokens.next()));
                 }
                 "opened" => {
-                    changed |= crate::run_hook(|| (entry.item.on_opened)(&mut self.tray));
+                    changed |= if id == 0 {
+                        crate::run_hook(|| self.tray.menu_open())
+                    } else {
+                        crate::run_hook(|| (entry.item.on_opened)(&mut self.tray))
+                    };
                 }
                 "closed" => {
-                    changed |= crate::run_hook(|| (entry.item.on_closed)(&mut self.tray));
+                    changed |= if id == 0 {
+                        crate::run_hook(|| self.tray.menu_close())
+                    } else {
+                        crate::run_hook(|| (entry.item.on_closed)(&mut self.tray))
+                    };
                 }
                 _ => {}
             }

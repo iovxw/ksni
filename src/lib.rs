@@ -300,6 +300,26 @@ pub trait Tray: Sized + Send + 'static {
         mark_default_impl();
     }
 
+    /// The root menu was opened
+    ///
+    /// The root menu is the first level of [`Self::menu`], not any [`menu::Submenu`].
+    /// Use [`menu::Submenu::open`] for submenus.
+    ///
+    /// Not all hosts implement this event.
+    fn menu_open(&mut self) {
+        mark_default_impl();
+    }
+
+    /// The root menu was closed
+    ///
+    /// The root menu is the first level of [`Self::menu`], not any [`menu::Submenu`].
+    /// Use [`menu::Submenu::close`] for submenus.
+    ///
+    /// Not all hosts implement this event.
+    fn menu_close(&mut self) {
+        mark_default_impl();
+    }
+
     /// The `org.kde.StatusNotifierWatcher` is back to online
     ///
     /// This method will only be called after [`watcher_offline`]

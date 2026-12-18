@@ -90,7 +90,23 @@ pub use tray::{Category, Icon, Orientation, Status, ToolTip};
 use crate::compat::{mpsc, oneshot, task_local, Mutex};
 
 task_local! {
-    pub(crate) static NO_ABOUT_TO_SHOW: Cell<bool>;
+    pub(crate) static IS_DEFAULT_IMPL: Cell<bool>;
+}
+
+/// Mark that a default no-op implementation is running.
+pub(crate) fn mark_default_impl() {
+    let _ = IS_DEFAULT_IMPL.try_with(|b| b.set(true));
+}
+
+/// Run a hook in a fresh scope.
+///
+/// Returns `true` if a non-default implementation ran, meaning the caller
+/// should update.
+pub(crate) fn run_hook(f: impl FnOnce()) -> bool {
+    IS_DEFAULT_IMPL.sync_scope(Cell::new(false), || {
+        f();
+        !IS_DEFAULT_IMPL.get().get()
+    })
 }
 
 pub(crate) const DEFAULT_XDG_TOKEN_TIMEOUT: Duration = Duration::from_millis(20);
@@ -135,7 +151,9 @@ pub trait Tray: Sized + Send + 'static {
     /// to the timeout configured by [`TrayMethods::xdg_token_timeout`] for it.
     ///
     /// [XDG activation token]: https://wayland.app/protocols/xdg-activation-v1
-    fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {}
+    fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
+        mark_default_impl();
+    }
 
     /// Is to be considered a secondary and less important form of activation
     /// compared to Activate.
@@ -151,7 +169,9 @@ pub trait Tray: Sized + Send + 'static {
     /// event, if any.
     ///
     /// [XDG activation token]: https://wayland.app/protocols/xdg-activation-v1
-    fn secondary_activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {}
+    fn secondary_activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
+        mark_default_impl();
+    }
 
     /// The user asked for a scroll action. This is caused from input such as
     /// mouse wheel over the graphical representation of the item.
@@ -164,7 +184,9 @@ pub trait Tray: Sized + Send + 'static {
     /// event, if any.
     ///
     /// [XDG activation token]: https://wayland.app/protocols/xdg-activation-v1
-    fn scroll(&mut self, _delta: i32, _orientation: Orientation, _xdg_token: Option<String>) {}
+    fn scroll(&mut self, _delta: i32, _orientation: Orientation, _xdg_token: Option<String>) {
+        mark_default_impl();
+    }
 
     /// Describes the category of this item.
     fn category(&self) -> Category {
@@ -275,7 +297,7 @@ pub trait Tray: Sized + Send + 'static {
     /// The root menu is the first level of the [`Self::menu`], not any [`menu::Submenu`].
     /// Use [`menu::Submenu::about_to_show`] for submenus.
     fn menu_about_to_show(&mut self) {
-        let _ignore_error = NO_ABOUT_TO_SHOW.try_with(|b| b.set(true));
+        mark_default_impl();
     }
 
     /// The `org.kde.StatusNotifierWatcher` is back to online

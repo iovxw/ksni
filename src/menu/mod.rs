@@ -194,7 +194,9 @@ impl<T> Default for StandardItem<T> {
             icon_data: Vec::default(),
             shortcut: Vec::default(),
             disposition: Disposition::Normal,
-            activate: Box::new(|_this, _| {}),
+            activate: Box::new(|_this, _| {
+                crate::mark_default_impl();
+            }),
         }
     }
 }
@@ -329,10 +331,14 @@ impl<T> Default for Submenu<T> {
             shortcut: Vec::default(),
             disposition: Disposition::Normal,
             about_to_show: Box::new(|_: &mut T| {
-                let _ = crate::NO_ABOUT_TO_SHOW.try_with(|b| b.set(true));
+                crate::mark_default_impl();
             }),
-            open: Box::new(|_this: &mut T| {}),
-            close: Box::new(|_this: &mut T| {}),
+            open: Box::new(|_this: &mut T| {
+                crate::mark_default_impl();
+            }),
+            close: Box::new(|_this: &mut T| {
+                crate::mark_default_impl();
+            }),
             submenu: Vec::default(),
         }
     }
@@ -357,7 +363,9 @@ impl<T> From<Submenu<T>> for RawMenuItem<T> {
             shortcut: item.shortcut,
             disposition: item.disposition,
             is_submenu: true,
-            on_clicked: Box::new(move |_this: &mut T, _| {}),
+            on_clicked: Box::new(move |_this: &mut T, _| {
+                crate::mark_default_impl();
+            }),
             on_about_to_show: item.about_to_show,
             on_opened: item.open,
             on_closed: item.close,
@@ -484,7 +492,9 @@ impl<T> Default for CheckmarkItem<T> {
             icon_data: Vec::default(),
             shortcut: Vec::default(),
             disposition: Disposition::Normal,
-            activate: Box::new(|_this, _| {}),
+            activate: Box::new(|_this, _| {
+                crate::mark_default_impl();
+            }),
         }
     }
 }
@@ -592,7 +602,9 @@ impl<T> Default for RadioGroup<T> {
     fn default() -> Self {
         Self {
             selected: 0,
-            select: Box::new(|_, _, _| {}),
+            select: Box::new(|_, _, _| {
+                crate::mark_default_impl();
+            }),
             options: Default::default(),
         }
     }
@@ -1226,12 +1238,18 @@ impl<T> Default for RawMenuItem<T> {
             disposition: Disposition::Normal,
             is_submenu: false,
             //submenu: Vec::default(),
-            on_clicked: Box::new(|_this: &mut T, _| Default::default()),
-            on_about_to_show: Box::new(|_: &mut T| {
-                let _ = crate::NO_ABOUT_TO_SHOW.try_with(|b| b.set(true));
+            on_clicked: Box::new(|_this: &mut T, _| {
+                crate::mark_default_impl();
             }),
-            on_opened: Box::new(|_this: &mut T| {}),
-            on_closed: Box::new(|_this: &mut T| {}),
+            on_about_to_show: Box::new(|_: &mut T| {
+                crate::mark_default_impl();
+            }),
+            on_opened: Box::new(|_this: &mut T| {
+                crate::mark_default_impl();
+            }),
+            on_closed: Box::new(|_this: &mut T| {
+                crate::mark_default_impl();
+            }),
         }
     }
 }

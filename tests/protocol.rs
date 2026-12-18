@@ -80,6 +80,7 @@ protocol_suites! {
         registration_fails_on_watcher_error,
         watcher_lifecycle,
         status_notifier_item,
+        default_activate_no_update,
         xdg_activation_token,
         xdg_activation_token_group,
         xdg_activation_token_timeout,
@@ -104,5 +105,7 @@ protocol_suites! {
         submenu_about_to_show_dynamic,
         submenu_about_to_show_group,
         submenu_about_to_show_not_implemented_counter,
+        submenu_open_close_not_implemented_counter,
+        clicked_not_implemented_counter,
     }
 }

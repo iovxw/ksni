@@ -670,15 +670,17 @@ impl<T: Tray> State<T> {
                 ));
             }
             "clicked" => {
-                if crate::run_hook(|| (entry.item.on_clicked)(&mut self.tray, token)) && do_update {
+                if crate::menu::run_hook(|| (entry.item.on_clicked)(&mut self.tray, token))
+                    && do_update
+                {
                     self.update(conn).await?;
                 }
             }
             "opened" => {
                 let changed = if id == 0 {
-                    crate::run_hook(|| self.tray.menu_open())
+                    crate::run_hook::<crate::tray_hook::MenuOpen>(|| self.tray.menu_open())
                 } else {
-                    crate::run_hook(|| (entry.item.on_opened)(&mut self.tray))
+                    crate::menu::run_hook(|| (entry.item.on_opened)(&mut self.tray))
                 };
                 if changed && do_update {
                     self.update(conn).await?;
@@ -686,9 +688,9 @@ impl<T: Tray> State<T> {
             }
             "closed" => {
                 let changed = if id == 0 {
-                    crate::run_hook(|| self.tray.menu_close())
+                    crate::run_hook::<crate::tray_hook::MenuClose>(|| self.tray.menu_close())
                 } else {
-                    crate::run_hook(|| (entry.item.on_closed)(&mut self.tray))
+                    crate::menu::run_hook(|| (entry.item.on_closed)(&mut self.tray))
                 };
                 if changed && do_update {
                     self.update(conn).await?;
@@ -720,21 +722,22 @@ impl<T: Tray> State<T> {
 
             match event.as_str() {
                 "clicked" => {
-                    changed |=
-                        crate::run_hook(|| (entry.item.on_clicked)(&mut self.tray, tokens.next()));
+                    changed |= crate::menu::run_hook(|| {
+                        (entry.item.on_clicked)(&mut self.tray, tokens.next())
+                    });
                 }
                 "opened" => {
                     changed |= if id == 0 {
-                        crate::run_hook(|| self.tray.menu_open())
+                        crate::run_hook::<crate::tray_hook::MenuOpen>(|| self.tray.menu_open())
                     } else {
-                        crate::run_hook(|| (entry.item.on_opened)(&mut self.tray))
+                        crate::menu::run_hook(|| (entry.item.on_opened)(&mut self.tray))
                     };
                 }
                 "closed" => {
                     changed |= if id == 0 {
-                        crate::run_hook(|| self.tray.menu_close())
+                        crate::run_hook::<crate::tray_hook::MenuClose>(|| self.tray.menu_close())
                     } else {
-                        crate::run_hook(|| (entry.item.on_closed)(&mut self.tray))
+                        crate::menu::run_hook(|| (entry.item.on_closed)(&mut self.tray))
                     };
                 }
                 _ => {}
@@ -755,7 +758,9 @@ impl<T: Tray> State<T> {
         id: i32,
     ) -> zbus::fdo::Result<bool> {
         if id == 0 {
-            if crate::run_hook(|| self.tray.menu_about_to_show()) {
+            if crate::run_hook::<crate::tray_hook::MenuAboutToShow>(|| {
+                self.tray.menu_about_to_show()
+            }) {
                 self.update_properties(conn).await?;
                 self.update_menu(conn, true).await?;
             }
@@ -764,7 +769,7 @@ impl<T: Tray> State<T> {
             let Some(entry) = self.menu.get(&id) else {
                 return Ok(false);
             };
-            if crate::run_hook(|| (entry.item.on_about_to_show)(&mut self.tray)) {
+            if crate::menu::run_hook(|| (entry.item.on_about_to_show)(&mut self.tray)) {
                 self.update_properties(conn).await?;
                 self.update_menu(conn, true).await?;
             }
@@ -779,7 +784,7 @@ impl<T: Tray> State<T> {
         y: i32,
         token: Option<String>,
     ) {
-        if crate::run_hook(|| self.tray.activate(x, y, token)) {
+        if crate::run_hook::<crate::tray_hook::Activate>(|| self.tray.activate(x, y, token)) {
             let _ = self.update(conn).await;
         }
     }
@@ -791,7 +796,9 @@ impl<T: Tray> State<T> {
         y: i32,
         token: Option<String>,
     ) {
-        if crate::run_hook(|| self.tray.secondary_activate(x, y, token)) {
+        if crate::run_hook::<crate::tray_hook::SecondaryActivate>(|| {
+            self.tray.secondary_activate(x, y, token)
+        }) {
             let _ = self.update(conn).await;
         }
     }
@@ -803,7 +810,9 @@ impl<T: Tray> State<T> {
         orientation: crate::Orientation,
         token: Option<String>,
     ) {
-        if crate::run_hook(|| self.tray.scroll(delta, orientation, token)) {
+        if crate::run_hook::<crate::tray_hook::Scroll>(|| {
+            self.tray.scroll(delta, orientation, token)
+        }) {
             let _ = self.update(conn).await;
         }
     }

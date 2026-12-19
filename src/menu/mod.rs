@@ -7,6 +7,7 @@ mod helper;
 #[cfg_attr(docsrs, doc(cfg(feature = "blocking")))]
 pub use helper::Node;
 
+use std::cell::Cell;
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -14,6 +15,26 @@ use std::sync::{Arc, Mutex};
 use rustc_hash::FxHashMap;
 use serde::Serialize;
 use zbus::{OwnedVariant, Str, Type, Variant};
+
+crate::compat::task_local! {
+    static IS_DEFAULT: Cell<bool>;
+}
+
+/// Mark that a default menu item callback is running.
+pub(crate) fn mark_default() {
+    let _ = IS_DEFAULT.try_with(|b| b.set(true));
+}
+
+/// Run a menu item callback in a fresh scope.
+///
+/// Returns `true` if a non-default implementation ran, meaning the caller
+/// should update.
+pub(crate) fn run_hook(f: impl FnOnce()) -> bool {
+    IS_DEFAULT.sync_scope(Cell::new(false), || {
+        f();
+        !IS_DEFAULT.get().get()
+    })
+}
 
 // pub struct Properties {
 //     /// Tells if the menus are in a normal state or they believe that they
@@ -195,7 +216,7 @@ impl<T> Default for StandardItem<T> {
             shortcut: Vec::default(),
             disposition: Disposition::Normal,
             activate: Box::new(|_this, _| {
-                crate::mark_default_impl();
+                mark_default();
             }),
         }
     }
@@ -331,13 +352,13 @@ impl<T> Default for Submenu<T> {
             shortcut: Vec::default(),
             disposition: Disposition::Normal,
             about_to_show: Box::new(|_: &mut T| {
-                crate::mark_default_impl();
+                mark_default();
             }),
             open: Box::new(|_this: &mut T| {
-                crate::mark_default_impl();
+                mark_default();
             }),
             close: Box::new(|_this: &mut T| {
-                crate::mark_default_impl();
+                mark_default();
             }),
             submenu: Vec::default(),
         }
@@ -364,7 +385,7 @@ impl<T> From<Submenu<T>> for RawMenuItem<T> {
             disposition: item.disposition,
             is_submenu: true,
             on_clicked: Box::new(move |_this: &mut T, _| {
-                crate::mark_default_impl();
+                mark_default();
             }),
             on_about_to_show: item.about_to_show,
             on_opened: item.open,
@@ -493,7 +514,7 @@ impl<T> Default for CheckmarkItem<T> {
             shortcut: Vec::default(),
             disposition: Disposition::Normal,
             activate: Box::new(|_this, _| {
-                crate::mark_default_impl();
+                mark_default();
             }),
         }
     }
@@ -603,7 +624,7 @@ impl<T> Default for RadioGroup<T> {
         Self {
             selected: 0,
             select: Box::new(|_, _, _| {
-                crate::mark_default_impl();
+                mark_default();
             }),
             options: Default::default(),
         }
@@ -1239,16 +1260,16 @@ impl<T> Default for RawMenuItem<T> {
             is_submenu: false,
             //submenu: Vec::default(),
             on_clicked: Box::new(|_this: &mut T, _| {
-                crate::mark_default_impl();
+                mark_default();
             }),
             on_about_to_show: Box::new(|_: &mut T| {
-                crate::mark_default_impl();
+                mark_default();
             }),
             on_opened: Box::new(|_this: &mut T| {
-                crate::mark_default_impl();
+                mark_default();
             }),
             on_closed: Box::new(|_this: &mut T| {
-                crate::mark_default_impl();
+                mark_default();
             }),
         }
     }

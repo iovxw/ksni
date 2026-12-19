@@ -246,7 +246,7 @@ pub fn about_to_show_implemented_counter<E: Env>() {
             vec![]
         }
         fn menu_about_to_show(&mut self) {
-            // Override: do nothing, so IS_DEFAULT_IMPL is false
+            // Override: do nothing, so the default impl marker is not set
         }
     }
 
@@ -287,7 +287,7 @@ pub fn about_to_show_not_implemented_counter<E: Env>() {
             self.0.set(self.0.get() + 1);
             vec![]
         }
-        // menu_about_to_show not overridden — uses default impl which sets IS_DEFAULT_IMPL
+        // menu_about_to_show not overridden — uses default impl which sets the marker
     }
 
     let watcher = Watcher::start(true, None);

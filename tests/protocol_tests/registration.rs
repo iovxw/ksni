@@ -2,7 +2,7 @@ use crate::support::dbus::{
     has_owner, session_connection, wait_until, watcher_proxy, Connection, DEFAULT_TIMEOUT,
 };
 use crate::support::env::{wait_for_item_registration, Env, SpawnOptions, Watcher};
-use crate::support::fixtures::{snapshot_events, RegisterItemError, TestTray};
+use crate::support::fixtures::{snapshot_events, RegisterItemError, TestTray, UnavailableEvent};
 
 pub fn registration<E: Env>() {
     let env = E::new();
@@ -51,10 +51,7 @@ pub fn registration_fails_without_watcher<E: Env>() {
         Ok(_) => panic!("missing watchers must fail without assume_sni_available"),
         Err(err) => err,
     };
-    assert!(matches!(
-        err,
-        ksni::Error::Watcher(zbus::fdo::Error::ServiceUnknown(_))
-    ));
+    assert!(matches!(err, ksni::Error::NoWatcher));
 }
 
 pub fn registration_assume_sni_available<E: Env>() {
@@ -68,29 +65,160 @@ pub fn registration_assume_sni_available<E: Env>() {
                 ..Default::default()
             },
         )
-        .expect("assume_sni_available should turn missing watchers into a soft offline state");
+        .expect("assume_sni_available should turn a missing watcher into an unavailable state");
     wait_until(
         DEFAULT_TIMEOUT,
         || {
             snapshot_events(&events)
-                .offline
-                .iter()
-                .any(|entry| entry.contains("ServiceUnknown"))
+                .unavailable
+                .contains(&UnavailableEvent::NoWatcher)
         },
-        "ServiceUnknown watcher_offline callback",
+        "NoWatcher tray_unavailable callback",
     );
     env.shutdown_tray(&handle);
 }
 
-pub fn registration_wont_show<E: Env>() {
+pub fn registration_no_host<E: Env>() {
     let env = E::new();
     let watcher = Watcher::start(false, None);
     let (tray, _) = TestTray::<false>::new("runtime-protocol-tray");
     let err = match env.spawn_tray(tray, SpawnOptions::default()) {
-        Ok(_) => panic!("watchers without hosts should report WontShow"),
+        Ok(_) => panic!("watchers without hosts should report NoHost"),
         Err(err) => err,
     };
-    assert!(matches!(err, ksni::Error::WontShow));
+    assert!(matches!(err, ksni::Error::NoHost));
+    watcher.close();
+}
+
+pub fn registration_no_host_assume_sni_available<E: Env>() {
+    let env = E::new();
+    let watcher = Watcher::start(false, None);
+    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray");
+    let handle = env
+        .spawn_tray(
+            tray,
+            SpawnOptions {
+                assume_sni_available: true,
+                ..Default::default()
+            },
+        )
+        .expect("assume_sni_available should turn a missing host into an unavailable state");
+    wait_until(
+        DEFAULT_TIMEOUT,
+        || {
+            let snapshot = snapshot_events(&events);
+            snapshot.available_count == 0
+                && snapshot.unavailable.contains(&UnavailableEvent::NoHost)
+        },
+        "NoHost tray_unavailable callback",
+    );
+    assert_eq!(
+        watcher.registered_items().len(),
+        1,
+        "item should stay registered while waiting for a host"
+    );
+
+    watcher.set_host_registered(true);
+    wait_until(
+        DEFAULT_TIMEOUT,
+        || snapshot_events(&events).available_count == 1,
+        "tray_available after host registers",
+    );
+
+    // A repeated/incorrect host registered signal must not produce a duplicate available callback.
+    watcher.emit_host_registered_signal();
+    watcher.set_host_registered(false);
+    wait_until(
+        DEFAULT_TIMEOUT,
+        || snapshot_events(&events).unavailable.len() >= 2,
+        "NoHost tray_unavailable after host disappears",
+    );
+
+    watcher.set_host_registered(true);
+    wait_until(
+        DEFAULT_TIMEOUT,
+        || snapshot_events(&events).available_count == 2,
+        "second tray_available after host returns",
+    );
+
+    let snapshot = snapshot_events(&events);
+    assert_eq!(snapshot.available_count, 2);
+    assert_eq!(
+        snapshot.unavailable,
+        vec![UnavailableEvent::NoHost, UnavailableEvent::NoHost]
+    );
+
+    env.shutdown_tray(&handle);
+    watcher.close();
+}
+
+pub fn registration_no_host_assume_sni_available_stops<E: Env>() {
+    let env = E::new();
+    let watcher = Watcher::start(false, None);
+    let (mut tray, events) = TestTray::<false>::new("runtime-protocol-tray");
+    tray.continue_on_unavailable = false;
+    let handle = env
+        .spawn_tray(
+            tray,
+            SpawnOptions {
+                assume_sni_available: true,
+                ..Default::default()
+            },
+        )
+        .expect("assume_sni_available should route NoHost to tray_unavailable");
+    wait_until(
+        DEFAULT_TIMEOUT,
+        || env.is_handle_closed(&handle),
+        "tray should stop after NoHost tray_unavailable returns false",
+    );
+    let snapshot = snapshot_events(&events);
+    assert_eq!(snapshot.available_count, 0);
+    assert!(snapshot.unavailable.contains(&UnavailableEvent::NoHost));
+    watcher.close();
+}
+
+pub fn registration_assume_sni_available_waits_for_host<E: Env>() {
+    let env = E::new();
+    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray");
+    let handle = env
+        .spawn_tray(
+            tray,
+            SpawnOptions {
+                assume_sni_available: true,
+                ..Default::default()
+            },
+        )
+        .expect("assume_sni_available should start before the watcher exists");
+    wait_until(
+        DEFAULT_TIMEOUT,
+        || {
+            snapshot_events(&events)
+                .unavailable
+                .contains(&UnavailableEvent::NoWatcher)
+        },
+        "NoWatcher tray_unavailable callback",
+    );
+
+    let watcher = Watcher::start(false, None);
+    wait_until(
+        DEFAULT_TIMEOUT,
+        || {
+            let snapshot = snapshot_events(&events);
+            watcher.registered_items().len() == 1
+                && snapshot.unavailable.contains(&UnavailableEvent::NoHost)
+        },
+        "item registration and NoHost callback for a watcher without a host",
+    );
+    assert_eq!(snapshot_events(&events).available_count, 0);
+
+    watcher.set_host_registered(true);
+    wait_until(
+        DEFAULT_TIMEOUT,
+        || snapshot_events(&events).available_count == 1,
+        "tray_available after host registers with the new watcher",
+    );
+
+    env.shutdown_tray(&handle);
     watcher.close();
 }
 
@@ -107,7 +235,8 @@ pub fn registration_fails_on_watcher_error<E: Env>() {
     };
     assert!(matches!(
         err,
-        ksni::Error::Watcher(zbus::fdo::Error::InvalidArgs(_))
+        ksni::Error::Dbus(zbus::Error::FDO(err))
+            if matches!(err.as_ref(), zbus::fdo::Error::InvalidArgs(_))
     ));
     watcher.close();
 }
@@ -126,19 +255,18 @@ pub fn watcher_lifecycle<E: Env>() {
         DEFAULT_TIMEOUT,
         || {
             snapshot_events(&events)
-                .offline
-                .iter()
-                .any(|entry| entry.contains("No"))
+                .unavailable
+                .contains(&UnavailableEvent::NoWatcher)
         },
-        "watcher offline callback",
+        "NoWatcher tray_unavailable callback",
     );
 
     let watcher = Watcher::start(true, None);
     let second_registration = wait_for_item_registration(&watcher, DEFAULT_TIMEOUT);
     wait_until(
         DEFAULT_TIMEOUT,
-        || snapshot_events(&events).online_count == 1,
-        "watcher online callback",
+        || snapshot_events(&events).available_count == 1,
+        "tray_available callback",
     );
     assert_eq!(first_registration, second_registration);
 

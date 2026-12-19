@@ -64,6 +64,13 @@ impl MockWatcher {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UnavailableEvent {
+    NoWatcher,
+    NoHost,
+    Error(String),
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct CallbackLog {
     pub activations: Vec<(i32, i32)>,
@@ -72,8 +79,8 @@ pub struct CallbackLog {
     pub menu_clicks: Vec<String>,
     pub menu_opens: Vec<String>,
     pub menu_closes: Vec<String>,
-    pub offline: Vec<String>,
-    pub online_count: usize,
+    pub unavailable: Vec<UnavailableEvent>,
+    pub available_count: usize,
     /// The `xdg_token` received by the matching event callback, in callback
     /// order.
     pub activation_tokens: Vec<Option<String>>,
@@ -130,7 +137,7 @@ pub struct TestTray<const MENU_ON_ACTIVATE: bool> {
     pub include_extra_item: bool,
     pub include_separator: bool,
     pub menu_about_to_show_extra: bool,
-    pub continue_on_offline: bool,
+    pub continue_on_unavailable: bool,
     pub events: CallbackProbe,
 }
 
@@ -185,7 +192,7 @@ impl<const MENU_ON_ACTIVATE: bool> TestTray<MENU_ON_ACTIVATE> {
                 include_extra_item: false,
                 include_separator: false,
                 menu_about_to_show_extra: false,
-                continue_on_offline: true,
+                continue_on_unavailable: true,
                 events: events.clone(),
             },
             events,
@@ -434,17 +441,18 @@ impl<const MENU_ON_ACTIVATE: bool> ksni::Tray for TestTray<MENU_ON_ACTIVATE> {
         }
     }
 
-    fn watcher_online(&self) {
-        self.events.lock().unwrap().online_count += 1;
+    fn tray_available(&self) {
+        self.events.lock().unwrap().available_count += 1;
     }
 
-    fn watcher_offline(&self, reason: ksni::OfflineReason) -> bool {
-        self.events
-            .lock()
-            .unwrap()
-            .offline
-            .push(format!("{reason:?}"));
-        self.continue_on_offline
+    fn tray_unavailable(&self, reason: ksni::Error) -> bool {
+        let event = match reason {
+            ksni::Error::NoWatcher => UnavailableEvent::NoWatcher,
+            ksni::Error::NoHost => UnavailableEvent::NoHost,
+            error => UnavailableEvent::Error(format!("{error:?}")),
+        };
+        self.events.lock().unwrap().unavailable.push(event);
+        self.continue_on_unavailable
     }
 }
 

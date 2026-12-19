@@ -7,6 +7,8 @@ BREAKING CHANGES
   - Token now passed as a parameter.
 - `async-io` feature
   - Replaced by `zruntime`, which is the new default runtime used by zbus
+- `OfflineReason`
+  - now use `Error`
 
 ## Changed
 - zbus 6
@@ -18,6 +20,12 @@ BREAKING CHANGES
 - Event callbacks now wait for the XDG token before running
   - The wait can be limited by `xdg_token_timeout`
 - `SubMenu` -> `Submenu`
+- Tray availability API renames:
+  - `Tray::watcher_online` -> `Tray::tray_available`
+  - `Tray::watcher_offline` -> `Tray::tray_unavailable`
+  - `Error::Watcher` -> `Error::NoWatcher`
+  - `Error::WontShow` -> `Error::NoHost`
+- Track host registration changes at runtime and re-register when the watcher restarts
 - Reduce unnecessary tray/menu updates
 - Protocol: Minimal menu layout updates
   - `LayoutUpdated` is emitted for each submenu instead of the whole menu

@@ -81,6 +81,7 @@ protocol_suites! {
         watcher_lifecycle,
         status_notifier_item,
         default_activate_no_update,
+        activate_calling_default_hook_triggers_update,
         xdg_activation_token,
         xdg_activation_token_group,
         xdg_activation_token_timeout,

@@ -70,6 +70,7 @@
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+use std::any::TypeId;
 use std::cell::Cell;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -90,22 +91,32 @@ pub use tray::{Category, Icon, Orientation, Status, ToolTip};
 use crate::compat::{mpsc, oneshot, task_local, Mutex};
 
 task_local! {
-    pub(crate) static IS_DEFAULT_IMPL: Cell<bool>;
+    static IS_DEFAULT: Cell<TypeId>;
 }
 
-/// Mark that a default no-op implementation is running.
-pub(crate) fn mark_default_impl() {
-    let _ = IS_DEFAULT_IMPL.try_with(|b| b.set(true));
+/// Marker types for each tray hook, used to tell their default implementations apart.
+pub(crate) mod tray_hook {
+    pub struct Activate;
+    pub struct SecondaryActivate;
+    pub struct Scroll;
+    pub struct MenuAboutToShow;
+    pub struct MenuOpen;
+    pub struct MenuClose;
 }
 
-/// Run a hook in a fresh scope.
+/// Mark that the default implementation of the tray hook `H` is running.
+pub(crate) fn mark_default<H: 'static>() {
+    let _ = IS_DEFAULT.try_with(|c| c.set(TypeId::of::<H>()));
+}
+
+/// Run a tray hook in a fresh scope.
 ///
 /// Returns `true` if a non-default implementation ran, meaning the caller
 /// should update.
-pub(crate) fn run_hook(f: impl FnOnce()) -> bool {
-    IS_DEFAULT_IMPL.sync_scope(Cell::new(false), || {
+pub(crate) fn run_hook<H: 'static>(f: impl FnOnce()) -> bool {
+    IS_DEFAULT.sync_scope(Cell::new(TypeId::of::<()>()), || {
         f();
-        !IS_DEFAULT_IMPL.get().get()
+        IS_DEFAULT.get().get() != TypeId::of::<H>()
     })
 }
 
@@ -152,7 +163,7 @@ pub trait Tray: Sized + Send + 'static {
     ///
     /// [XDG activation token]: https://wayland.app/protocols/xdg-activation-v1
     fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
-        mark_default_impl();
+        mark_default::<tray_hook::Activate>();
     }
 
     /// Is to be considered a secondary and less important form of activation
@@ -170,7 +181,7 @@ pub trait Tray: Sized + Send + 'static {
     ///
     /// [XDG activation token]: https://wayland.app/protocols/xdg-activation-v1
     fn secondary_activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
-        mark_default_impl();
+        mark_default::<tray_hook::SecondaryActivate>();
     }
 
     /// The user asked for a scroll action. This is caused from input such as
@@ -185,7 +196,7 @@ pub trait Tray: Sized + Send + 'static {
     ///
     /// [XDG activation token]: https://wayland.app/protocols/xdg-activation-v1
     fn scroll(&mut self, _delta: i32, _orientation: Orientation, _xdg_token: Option<String>) {
-        mark_default_impl();
+        mark_default::<tray_hook::Scroll>();
     }
 
     /// Describes the category of this item.
@@ -296,10 +307,10 @@ pub trait Tray: Sized + Send + 'static {
     ///
     /// The root menu is the first level of the [`Self::menu`], not any [`menu::Submenu`].
     /// Use [`menu::Submenu::about_to_show`] for submenus.
-    /// 
+    ///
     /// The order relative to [`Self::menu_open`] is not guaranteed.
     fn menu_about_to_show(&mut self) {
-        mark_default_impl();
+        mark_default::<tray_hook::MenuAboutToShow>();
     }
 
     /// The root menu was opened
@@ -309,7 +320,7 @@ pub trait Tray: Sized + Send + 'static {
     ///
     /// Not all hosts implement this event.
     fn menu_open(&mut self) {
-        mark_default_impl();
+        mark_default::<tray_hook::MenuOpen>();
     }
 
     /// The root menu was closed
@@ -319,7 +330,7 @@ pub trait Tray: Sized + Send + 'static {
     ///
     /// Not all hosts implement this event.
     fn menu_close(&mut self) {
-        mark_default_impl();
+        mark_default::<tray_hook::MenuClose>();
     }
 
     /// The `org.kde.StatusNotifierWatcher` is back to online

@@ -167,6 +167,22 @@ pub enum Node<T> {
         /// How the menuitem feels the information it's displaying to the
         /// user should be presented.
         disposition: Disposition,
+        /// Callback invoked when the submenu is about to show.
+        ///
+        /// This is called when the host is preparing to show this submenu.
+        /// It can be used to update the submenu contents before the submenu is shown,
+        /// but some hosts may call this after or while the submenu is being displayed.
+        ///
+        /// The order relative to `open` is not guaranteed.
+        about_to_show: Arc<dyn Fn(&mut T) + Send + Sync>,
+        /// Callback invoked when the submenu is opened.
+        ///
+        /// Not all hosts implement this event.
+        open: Arc<dyn Fn(&mut T) + Send + Sync>,
+        /// Callback invoked when the submenu is closed.
+        ///
+        /// Not all hosts implement this event.
+        close: Arc<dyn Fn(&mut T) + Send + Sync>,
         /// List of child menu items.
         submenu: Vec<Node<T>>,
     },
@@ -249,6 +265,9 @@ impl<T: 'static> From<Node<T>> for MenuItem<T> {
                 icon_data,
                 shortcut,
                 disposition,
+                about_to_show,
+                open,
+                close,
                 submenu,
             } => {
                 let submenu_items: Vec<MenuItem<T>> =
@@ -262,6 +281,9 @@ impl<T: 'static> From<Node<T>> for MenuItem<T> {
                     icon_data,
                     shortcut,
                     disposition,
+                    about_to_show: Box::new(move |this| about_to_show(this)),
+                    open: Box::new(move |this| open(this)),
+                    close: Box::new(move |this| close(this)),
                     submenu: submenu_items,
                 }
                 .into()
@@ -337,6 +359,9 @@ impl<T> Clone for Node<T> {
                 icon_data,
                 shortcut,
                 disposition,
+                about_to_show,
+                open,
+                close,
                 submenu,
             } => Node::Submenu {
                 label: label.clone(),
@@ -347,6 +372,9 @@ impl<T> Clone for Node<T> {
                 icon_data: icon_data.clone(),
                 shortcut: shortcut.clone(),
                 disposition: *disposition,
+                about_to_show: about_to_show.clone(),
+                open: open.clone(),
+                close: close.clone(),
                 submenu: submenu.clone(),
             },
             Node::RadioGroup {
@@ -427,6 +455,9 @@ impl<T> std::fmt::Debug for Node<T> {
                 icon_data,
                 shortcut,
                 disposition,
+                about_to_show,
+                open,
+                close,
                 submenu,
             } => f
                 .debug_struct("Submenu")
@@ -438,6 +469,12 @@ impl<T> std::fmt::Debug for Node<T> {
                 .field("icon_data", &format!("<{} bytes>", icon_data.len()))
                 .field("shortcut", shortcut)
                 .field("disposition", disposition)
+                .field(
+                    "about_to_show",
+                    &format_args!("<fn @ {:p}>", Arc::as_ptr(about_to_show)),
+                )
+                .field("open", &format_args!("<fn @ {:p}>", Arc::as_ptr(open)))
+                .field("close", &format_args!("<fn @ {:p}>", Arc::as_ptr(close)))
                 .field("submenu", submenu)
                 .finish(),
             Node::RadioGroup {

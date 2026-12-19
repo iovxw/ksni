@@ -70,6 +70,7 @@
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+use std::any::TypeId;
 use std::cell::Cell;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -90,7 +91,33 @@ pub use tray::{Category, Icon, Orientation, Status, ToolTip};
 use crate::compat::{mpsc, oneshot, task_local, Mutex};
 
 task_local! {
-    pub(crate) static NO_ABOUT_TO_SHOW: Cell<bool>;
+    static IS_DEFAULT: Cell<TypeId>;
+}
+
+/// Marker types for each tray hook, used to tell their default implementations apart.
+pub(crate) mod tray_hook {
+    pub struct Activate;
+    pub struct SecondaryActivate;
+    pub struct Scroll;
+    pub struct MenuAboutToShow;
+    pub struct MenuOpen;
+    pub struct MenuClose;
+}
+
+/// Mark that the default implementation of the tray hook `H` is running.
+pub(crate) fn mark_default<H: 'static>() {
+    let _ = IS_DEFAULT.try_with(|c| c.set(TypeId::of::<H>()));
+}
+
+/// Run a tray hook in a fresh scope.
+///
+/// Returns `true` if a non-default implementation ran, meaning the caller
+/// should update.
+pub(crate) fn run_hook<H: 'static>(f: impl FnOnce()) -> bool {
+    IS_DEFAULT.sync_scope(Cell::new(TypeId::of::<()>()), || {
+        f();
+        IS_DEFAULT.get().get() != TypeId::of::<H>()
+    })
 }
 
 pub(crate) const DEFAULT_XDG_TOKEN_TIMEOUT: Duration = Duration::from_millis(20);
@@ -135,7 +162,9 @@ pub trait Tray: Sized + Send + 'static {
     /// to the timeout configured by [`TrayMethods::xdg_token_timeout`] for it.
     ///
     /// [XDG activation token]: https://wayland.app/protocols/xdg-activation-v1
-    fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {}
+    fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
+        mark_default::<tray_hook::Activate>();
+    }
 
     /// Is to be considered a secondary and less important form of activation
     /// compared to Activate.
@@ -151,7 +180,9 @@ pub trait Tray: Sized + Send + 'static {
     /// event, if any.
     ///
     /// [XDG activation token]: https://wayland.app/protocols/xdg-activation-v1
-    fn secondary_activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {}
+    fn secondary_activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
+        mark_default::<tray_hook::SecondaryActivate>();
+    }
 
     /// The user asked for a scroll action. This is caused from input such as
     /// mouse wheel over the graphical representation of the item.
@@ -164,7 +195,9 @@ pub trait Tray: Sized + Send + 'static {
     /// event, if any.
     ///
     /// [XDG activation token]: https://wayland.app/protocols/xdg-activation-v1
-    fn scroll(&mut self, _delta: i32, _orientation: Orientation, _xdg_token: Option<String>) {}
+    fn scroll(&mut self, _delta: i32, _orientation: Orientation, _xdg_token: Option<String>) {
+        mark_default::<tray_hook::Scroll>();
+    }
 
     /// Describes the category of this item.
     fn category(&self) -> Category {
@@ -273,9 +306,31 @@ pub trait Tray: Sized + Send + 'static {
     /// call it after or while the menu is being displayed.
     ///
     /// The root menu is the first level of the [`Self::menu`], not any [`menu::Submenu`].
-    // TODO: next version /// Use [`menu::Submenu::about_to_show`] for submenus.
+    /// Use [`menu::Submenu::about_to_show`] for submenus.
+    ///
+    /// The order relative to [`Self::menu_open`] is not guaranteed.
     fn menu_about_to_show(&mut self) {
-        let _ignore_error = NO_ABOUT_TO_SHOW.try_with(|b| b.set(true));
+        mark_default::<tray_hook::MenuAboutToShow>();
+    }
+
+    /// The root menu was opened
+    ///
+    /// The root menu is the first level of [`Self::menu`], not any [`menu::Submenu`].
+    /// Use [`menu::Submenu::open`] for submenus.
+    ///
+    /// Not all hosts implement this event.
+    fn menu_open(&mut self) {
+        mark_default::<tray_hook::MenuOpen>();
+    }
+
+    /// The root menu was closed
+    ///
+    /// The root menu is the first level of [`Self::menu`], not any [`menu::Submenu`].
+    /// Use [`menu::Submenu::close`] for submenus.
+    ///
+    /// Not all hosts implement this event.
+    fn menu_close(&mut self) {
+        mark_default::<tray_hook::MenuClose>();
     }
 
     /// The `org.kde.StatusNotifierWatcher` is back to online

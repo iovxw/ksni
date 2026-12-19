@@ -80,11 +80,14 @@ protocol_suites! {
         registration_fails_on_watcher_error,
         watcher_lifecycle,
         status_notifier_item,
+        default_activate_no_update,
+        activate_calling_default_hook_triggers_update,
         xdg_activation_token,
         xdg_activation_token_group,
         xdg_activation_token_timeout,
         dbusmenu,
         menu_about_to_show_dynamic,
+        submenu_open_close_callbacks,
         non_standard_compatibility,
         #[cfg(feature = "ayatana")]
         ayatana_protocol,
@@ -100,5 +103,10 @@ protocol_suites! {
         watcher_reregistration_failure,
         about_to_show_implemented_counter,
         about_to_show_not_implemented_counter,
+        submenu_about_to_show_dynamic,
+        submenu_about_to_show_group,
+        submenu_about_to_show_not_implemented_counter,
+        submenu_open_close_not_implemented_counter,
+        clicked_not_implemented_counter,
     }
 }

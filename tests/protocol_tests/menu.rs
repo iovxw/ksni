@@ -246,7 +246,7 @@ pub fn about_to_show_implemented_counter<E: Env>() {
             vec![]
         }
         fn menu_about_to_show(&mut self) {
-            // Override: do nothing, so NO_ABOUT_TO_SHOW is false
+            // Override: do nothing, so the default impl marker is not set
         }
     }
 
@@ -287,7 +287,7 @@ pub fn about_to_show_not_implemented_counter<E: Env>() {
             self.0.set(self.0.get() + 1);
             vec![]
         }
-        // menu_about_to_show not overridden — uses default impl which sets NO_ABOUT_TO_SHOW
+        // menu_about_to_show not overridden — uses default impl which sets the marker
     }
 
     let watcher = Watcher::start(true, None);
@@ -307,6 +307,384 @@ pub fn about_to_show_not_implemented_counter<E: Env>() {
 
     // Counter stays the same as before AboutToShow:
     // init(1) + first handle.update side-effect(→2) + AboutToShow does NOT trigger update_menu(→2)
+    assert_eq!(env.update_tray(&handle, |t| t.0.get()).unwrap(), 2);
+
+    env.shutdown_tray(&handle);
+    watcher.close();
+}
+
+fn wait_for_submenu_id(watcher: &Watcher, label: &str) -> (String, i32) {
+    let connection = session_connection();
+    let deadline = std::time::Instant::now() + DEFAULT_TIMEOUT;
+    loop {
+        for name in watcher.registered_items() {
+            let proxy = menu_proxy(&connection, &name);
+            if let Ok((_, layout)) = proxy.call::<_, _, (u32, LayoutTuple)>(
+                "GetLayout",
+                &(0_i32, -1_i32, Vec::<String>::new()),
+            ) {
+                let layout = decode_layout(layout);
+                if let Some(node) = find_layout_by_label(&layout, label) {
+                    return (name, node.id);
+                }
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for menu containing {label}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+pub fn submenu_about_to_show_dynamic<E: Env>() {
+    let env = E::new();
+    let watcher = Watcher::start(true, None);
+
+    struct Tray {
+        extra: bool,
+    }
+
+    impl ksni::Tray for Tray {
+        fn id(&self) -> String {
+            "submenu-about-to-show".into()
+        }
+
+        fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+            use ksni::menu::*;
+            let mut submenu = vec![StandardItem {
+                label: "Child".into(),
+                ..Default::default()
+            }
+            .into()];
+            if self.extra {
+                submenu.push(
+                    StandardItem {
+                        label: "Extra".into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
+            vec![Submenu {
+                label: "More".into(),
+                about_to_show: Box::new(|tray: &mut Self| {
+                    tray.extra = !tray.extra;
+                }),
+                submenu,
+                ..Default::default()
+            }
+            .into()]
+        }
+    }
+
+    let handle = env
+        .spawn_tray(Tray { extra: false }, SpawnOptions::default())
+        .expect("tray should start");
+    let (service_name, submenu_id) = wait_for_submenu_id(&watcher, "More");
+
+    {
+        let connection = session_connection();
+        let proxy = menu_proxy(&connection, &service_name);
+
+        let needs_update: bool = proxy.call("AboutToShow", &(submenu_id,)).unwrap();
+        assert!(
+            !needs_update,
+            "AboutToShow should return false (Qt workaround)"
+        );
+
+        let (_, layout): (u32, LayoutTuple) = proxy
+            .call("GetLayout", &(submenu_id, -1_i32, Vec::<String>::new()))
+            .unwrap();
+        let layout = decode_layout(layout);
+        assert!(find_layout_by_label(&layout, "Extra").is_some());
+    }
+
+    env.shutdown_tray(&handle);
+    watcher.close();
+}
+
+pub fn submenu_about_to_show_group<E: Env>() {
+    let env = E::new();
+    let watcher = Watcher::start(true, None);
+
+    struct Tray {
+        extra: bool,
+    }
+
+    impl ksni::Tray for Tray {
+        fn id(&self) -> String {
+            "submenu-about-to-show-group".into()
+        }
+
+        fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+            use ksni::menu::*;
+            let mut submenu = vec![StandardItem {
+                label: "Child".into(),
+                ..Default::default()
+            }
+            .into()];
+            if self.extra {
+                submenu.push(
+                    StandardItem {
+                        label: "Extra".into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
+            vec![Submenu {
+                label: "More".into(),
+                about_to_show: Box::new(|tray: &mut Self| {
+                    tray.extra = !tray.extra;
+                }),
+                submenu,
+                ..Default::default()
+            }
+            .into()]
+        }
+    }
+
+    let handle = env
+        .spawn_tray(Tray { extra: false }, SpawnOptions::default())
+        .expect("tray should start");
+    let (service_name, submenu_id) = wait_for_submenu_id(&watcher, "More");
+
+    {
+        let connection = session_connection();
+        let proxy = menu_proxy(&connection, &service_name);
+
+        let (updates_needed, id_errors): (Vec<i32>, Vec<i32>) = proxy
+            .call("AboutToShowGroup", &(vec![submenu_id],))
+            .unwrap();
+        assert!(updates_needed.is_empty());
+        assert!(id_errors.is_empty());
+
+        let (_, layout): (u32, LayoutTuple) = proxy
+            .call("GetLayout", &(submenu_id, -1_i32, Vec::<String>::new()))
+            .unwrap();
+        let layout = decode_layout(layout);
+        assert!(find_layout_by_label(&layout, "Extra").is_some());
+    }
+
+    env.shutdown_tray(&handle);
+    watcher.close();
+}
+
+pub fn submenu_about_to_show_not_implemented_counter<E: Env>() {
+    let env = E::new();
+    use std::cell::Cell;
+
+    struct Tray(Cell<usize>);
+
+    impl ksni::Tray for Tray {
+        fn id(&self) -> String {
+            "submenu-about-to-show-counter".into()
+        }
+
+        fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+            use ksni::menu::*;
+            self.0.set(self.0.get() + 1);
+            vec![Submenu {
+                label: "More".into(),
+                submenu: vec![StandardItem {
+                    label: "Child".into(),
+                    ..Default::default()
+                }
+                .into()],
+                ..Default::default()
+            }
+            .into()]
+        }
+    }
+
+    let watcher = Watcher::start(true, None);
+    let tray = Tray(Cell::new(0));
+    let handle = env
+        .spawn_tray(tray, SpawnOptions::default())
+        .expect("tray should start");
+    let (service_name, submenu_id) = wait_for_submenu_id(&watcher, "More");
+
+    assert_eq!(env.update_tray(&handle, |t| t.0.get()).unwrap(), 1);
+
+    {
+        let connection = session_connection();
+        let proxy = menu_proxy(&connection, &service_name);
+        let _: bool = proxy.call("AboutToShow", &(submenu_id,)).unwrap();
+    }
+
+    // init(1) + first handle.update side-effect(→2) + AboutToShow does NOT trigger update_menu(→2)
+    assert_eq!(env.update_tray(&handle, |t| t.0.get()).unwrap(), 2);
+
+    env.shutdown_tray(&handle);
+    watcher.close();
+}
+
+pub fn submenu_open_close_not_implemented_counter<E: Env>() {
+    let env = E::new();
+    use std::cell::Cell;
+
+    struct Tray(Cell<usize>);
+
+    impl ksni::Tray for Tray {
+        fn id(&self) -> String {
+            "submenu-open-close-counter".into()
+        }
+
+        fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+            use ksni::menu::*;
+            self.0.set(self.0.get() + 1);
+            vec![Submenu {
+                label: "More".into(),
+                submenu: vec![StandardItem {
+                    label: "Child".into(),
+                    ..Default::default()
+                }
+                .into()],
+                ..Default::default()
+            }
+            .into()]
+        }
+    }
+
+    let watcher = Watcher::start(true, None);
+    let tray = Tray(Cell::new(0));
+    let handle = env
+        .spawn_tray(tray, SpawnOptions::default())
+        .expect("tray should start");
+    let (service_name, submenu_id) = wait_for_submenu_id(&watcher, "More");
+
+    assert_eq!(env.update_tray(&handle, |t| t.0.get()).unwrap(), 1);
+
+    {
+        let connection = session_connection();
+        let proxy = menu_proxy(&connection, &service_name);
+
+        proxy
+            .call::<_, _, ()>(
+                "Event",
+                &(
+                    submenu_id,
+                    "opened".to_string(),
+                    OwnedVariant::from(0_u8),
+                    0_u32,
+                ),
+            )
+            .unwrap();
+        proxy
+            .call::<_, _, ()>(
+                "Event",
+                &(
+                    submenu_id,
+                    "closed".to_string(),
+                    OwnedVariant::from(0_u8),
+                    0_u32,
+                ),
+            )
+            .unwrap();
+
+        let not_found: Vec<i32> = proxy
+            .call(
+                "EventGroup",
+                &(vec![
+                    (
+                        submenu_id,
+                        "opened".to_string(),
+                        OwnedVariant::from(0_u8),
+                        0_u32,
+                    ),
+                    (
+                        submenu_id,
+                        "closed".to_string(),
+                        OwnedVariant::from(0_u8),
+                        0_u32,
+                    ),
+                ],),
+            )
+            .unwrap();
+        assert!(not_found.is_empty());
+    }
+
+    // init(1) + first handle.update side-effect(→2)
+    // default open/close do NOT trigger update_menu(→2)
+    assert_eq!(env.update_tray(&handle, |t| t.0.get()).unwrap(), 2);
+
+    env.shutdown_tray(&handle);
+    watcher.close();
+}
+
+pub fn clicked_not_implemented_counter<E: Env>() {
+    let env = E::new();
+    use std::cell::Cell;
+
+    struct Tray(Cell<usize>);
+
+    impl ksni::Tray for Tray {
+        fn id(&self) -> String {
+            "clicked-counter".into()
+        }
+
+        fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+            use ksni::menu::*;
+            self.0.set(self.0.get() + 1);
+            vec![StandardItem {
+                label: "Open".into(),
+                ..Default::default()
+            }
+            .into()]
+        }
+    }
+
+    let watcher = Watcher::start(true, None);
+    let tray = Tray(Cell::new(0));
+    let handle = env
+        .spawn_tray(tray, SpawnOptions::default())
+        .expect("tray should start");
+    let service_name = wait_for_item_registration(&watcher, DEFAULT_TIMEOUT);
+    let item_id = {
+        let connection = session_connection();
+        let proxy = menu_proxy(&connection, &service_name);
+        let (_, layout): (u32, LayoutTuple) = proxy
+            .call("GetLayout", &(0_i32, -1_i32, Vec::<String>::new()))
+            .unwrap();
+        let layout = decode_layout(layout);
+        find_layout_by_label(&layout, "Open")
+            .expect("standard item should exist")
+            .id
+    };
+
+    assert_eq!(env.update_tray(&handle, |t| t.0.get()).unwrap(), 1);
+
+    {
+        let connection = session_connection();
+        let proxy = menu_proxy(&connection, &service_name);
+        proxy
+            .call::<_, _, ()>(
+                "Event",
+                &(
+                    item_id,
+                    "clicked".to_string(),
+                    OwnedVariant::from(0_u8),
+                    0_u32,
+                ),
+            )
+            .unwrap();
+        let not_found: Vec<i32> = proxy
+            .call(
+                "EventGroup",
+                &(vec![(
+                    item_id,
+                    "clicked".to_string(),
+                    OwnedVariant::from(0_u8),
+                    0_u32,
+                )],),
+            )
+            .unwrap();
+        assert!(not_found.is_empty());
+    }
+
+    // init(1) + first handle.update side-effect(→2)
+    // default clicked handler does NOT trigger update_menu(→2)
     assert_eq!(env.update_tray(&handle, |t| t.0.get()).unwrap(), 2);
 
     env.shutdown_tray(&handle);
@@ -603,4 +981,90 @@ fn dbusmenu_assertions(connection: &Connection, service_name: &str, events: &Cal
         .unwrap();
     assert!(updates_needed.is_empty());
     assert_eq!(id_errors, vec![999]);
+}
+
+pub fn submenu_open_close_callbacks<E: Env>() {
+    let env = E::new();
+    let _watcher = Watcher::start(true, None);
+    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray");
+    let handle = env
+        .spawn_tray(tray, SpawnOptions::default())
+        .expect("tray should start");
+    let service_name = wait_for_item_registration(&_watcher, DEFAULT_TIMEOUT);
+
+    let connection = session_connection();
+    let proxy = menu_proxy(&connection, &service_name);
+
+    let (_, layout): (u32, LayoutTuple) = proxy
+        .call("GetLayout", &(0_i32, -1_i32, Vec::<String>::new()))
+        .unwrap();
+    let layout = decode_layout(layout);
+    let submenu = find_layout_by_label(&layout, "More").expect("submenu should exist");
+
+    let before = snapshot_events(&events);
+    assert!(before.menu_opens.is_empty());
+    assert!(before.menu_closes.is_empty());
+
+    proxy
+        .call::<_, _, ()>(
+            "Event",
+            &(
+                submenu.id,
+                "opened".to_string(),
+                OwnedVariant::from(0_u8),
+                0_u32,
+            ),
+        )
+        .unwrap();
+    let after_open = snapshot_events(&events);
+    assert_eq!(after_open.menu_opens, vec!["submenu".to_string()]);
+    assert!(after_open.menu_closes.is_empty());
+    assert_eq!(after_open.menu_clicks, before.menu_clicks);
+
+    proxy
+        .call::<_, _, ()>(
+            "Event",
+            &(
+                submenu.id,
+                "closed".to_string(),
+                OwnedVariant::from(0_u8),
+                0_u32,
+            ),
+        )
+        .unwrap();
+    let after_close = snapshot_events(&events);
+    assert_eq!(after_close.menu_opens, vec!["submenu".to_string()]);
+    assert_eq!(after_close.menu_closes, vec!["submenu".to_string()]);
+
+    let not_found: Vec<i32> = proxy
+        .call(
+            "EventGroup",
+            &(vec![
+                (
+                    submenu.id,
+                    "opened".to_string(),
+                    OwnedVariant::from(0_u8),
+                    0_u32,
+                ),
+                (
+                    submenu.id,
+                    "closed".to_string(),
+                    OwnedVariant::from(0_u8),
+                    0_u32,
+                ),
+            ],),
+        )
+        .unwrap();
+    assert_eq!(not_found, Vec::<i32>::new());
+    let after_group = snapshot_events(&events);
+    assert_eq!(
+        after_group.menu_opens,
+        vec!["submenu".to_string(), "submenu".to_string()]
+    );
+    assert_eq!(
+        after_group.menu_closes,
+        vec!["submenu".to_string(), "submenu".to_string()]
+    );
+
+    env.shutdown_tray(&handle);
 }

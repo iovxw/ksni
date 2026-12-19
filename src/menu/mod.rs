@@ -7,6 +7,7 @@ mod helper;
 #[cfg_attr(docsrs, doc(cfg(feature = "blocking")))]
 pub use helper::Node;
 
+use std::cell::Cell;
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -14,6 +15,26 @@ use std::sync::{Arc, Mutex};
 use rustc_hash::FxHashMap;
 use serde::Serialize;
 use zbus::{OwnedVariant, Str, Type, Variant};
+
+crate::compat::task_local! {
+    static IS_DEFAULT: Cell<bool>;
+}
+
+/// Mark that a default menu item callback is running.
+pub(crate) fn mark_default() {
+    let _ = IS_DEFAULT.try_with(|b| b.set(true));
+}
+
+/// Run a menu item callback in a fresh scope.
+///
+/// Returns `true` if a non-default implementation ran, meaning the caller
+/// should update.
+pub(crate) fn run_hook(f: impl FnOnce()) -> bool {
+    IS_DEFAULT.sync_scope(Cell::new(false), || {
+        f();
+        !IS_DEFAULT.get().get()
+    })
+}
 
 // pub struct Properties {
 //     /// Tells if the menus are in a normal state or they believe that they
@@ -153,9 +174,9 @@ pub struct StandardItem<T> {
     ///
     /// The primary purpose of this callback is to notify your application
     /// that the user activated this menu item, so avoid blocking operations
-    /// here or the menu will freeze. Hand off work to your main application
-    /// logic (e.g., via channels; most unbounded channels provide a non-blocking send)
-    /// or `spawn` a new task and keep this handler lightweight. If you need to
+    /// here or the menu will freeze. Hand off work to other places
+    /// (e.g., via channels; most unbounded channels provide a non-blocking send)
+    /// or `spawn` a new task and keep this callback lightweight. If you need to
     /// update the tray after doing work elsewhere, call [`crate::Handle::update`].
     ///
     /// See the [examples/realworld.rs] for typical usage patterns.
@@ -194,7 +215,9 @@ impl<T> Default for StandardItem<T> {
             icon_data: Vec::default(),
             shortcut: Vec::default(),
             disposition: Disposition::Normal,
-            activate: Box::new(|_this, _| {}),
+            activate: Box::new(|_this, _| {
+                mark_default();
+            }),
         }
     }
 }
@@ -224,6 +247,12 @@ impl<T: 'static> From<StandardItem<T>> for RawMenuItem<T> {
 }
 
 /// Menu item, a container of another menu tree
+///
+/// Avoid blocking operations in callbacks or the menu will freeze. Hand off
+/// work to other places (e.g., via channels; most unbounded channels provide a
+/// non-blocking send) or `spawn` a new task and keep callbacks lightweight. If
+/// you need to update the tray after doing work elsewhere, call
+/// [`crate::Handle::update`].
 pub struct Submenu<T> {
     /// Text of the item, except that:
     /// -# two consecutive underscore characters "__" are displayed as a
@@ -263,8 +292,22 @@ pub struct Submenu<T> {
     /// How the menuitem feels the information it's displaying to the
     /// user should be presented.
     pub disposition: Disposition,
-    // /// Callback invoked when the submenu is about to show
-    // pub about_to_show: Box<dyn Fn(&mut T) + Send>,
+    /// Callback invoked when the submenu is about to show
+    ///
+    /// This is called when the host is prepare to show this submenu.
+    /// It can be used to update the submenu contents before the submenu is shown,
+    /// but some hosts may call this after or while the submenu is being displayed.
+    ///
+    /// The order relative to [`Self::open`] is not guaranteed.
+    pub about_to_show: Box<dyn Fn(&mut T) + Send>,
+    /// Callback invoked when the submenu is opened
+    ///
+    /// Not all hosts implement this event.
+    pub open: Box<dyn Fn(&mut T) + Send>,
+    /// Callback invoked when the submenu is closed
+    ///
+    /// Not all hosts implement this event.
+    pub close: Box<dyn Fn(&mut T) + Send>,
     /// List of submenu items
     pub submenu: Vec<MenuItem<T>>,
 }
@@ -280,6 +323,18 @@ impl<T> fmt::Debug for Submenu<T> {
             .field("icon_data", &format!("<{} bytes>", self.icon_data.len()))
             .field("shortcut", &self.shortcut)
             .field("disposition", &self.disposition)
+            .field(
+                "about_to_show",
+                &format_args!("<fn @ {:p}>", &*self.about_to_show as *const _),
+            )
+            .field(
+                "open",
+                &format_args!("<fn @ {:p}>", &*self.open as *const _),
+            )
+            .field(
+                "close",
+                &format_args!("<fn @ {:p}>", &*self.close as *const _),
+            )
             .field("submenu", &self.submenu)
             .finish()
     }
@@ -296,6 +351,15 @@ impl<T> Default for Submenu<T> {
             icon_data: Vec::default(),
             shortcut: Vec::default(),
             disposition: Disposition::Normal,
+            about_to_show: Box::new(|_: &mut T| {
+                mark_default();
+            }),
+            open: Box::new(|_this: &mut T| {
+                mark_default();
+            }),
+            close: Box::new(|_this: &mut T| {
+                mark_default();
+            }),
             submenu: Vec::default(),
         }
     }
@@ -320,7 +384,12 @@ impl<T> From<Submenu<T>> for RawMenuItem<T> {
             shortcut: item.shortcut,
             disposition: item.disposition,
             is_submenu: true,
-            on_clicked: Box::new(move |_this: &mut T, _| Default::default()),
+            on_clicked: Box::new(move |_this: &mut T, _| {
+                mark_default();
+            }),
+            on_about_to_show: item.about_to_show,
+            on_opened: item.open,
+            on_closed: item.close,
             ..Default::default()
         }
     }
@@ -382,9 +451,9 @@ pub struct CheckmarkItem<T> {
     ///
     /// The primary purpose of this callback is to notify your application
     /// that the user activated this menu item, so avoid blocking operations
-    /// here or the menu will freeze. Hand off work to your main application
-    /// logic (e.g., via channels; most unbounded channels provide a non-blocking send)
-    /// or `spawn` a new task and keep this handler lightweight. If you need to
+    /// here or the menu will freeze. Hand off work to other places
+    /// (e.g., via channels; most unbounded channels provide a non-blocking send)
+    /// or `spawn` a new task and keep this callback lightweight. If you need to
     /// update the tray after doing work elsewhere, call [`crate::Handle::update`].
     ///
     /// # Examples
@@ -444,7 +513,9 @@ impl<T> Default for CheckmarkItem<T> {
             icon_data: Vec::default(),
             shortcut: Vec::default(),
             disposition: Disposition::Normal,
-            activate: Box::new(|_this, _| {}),
+            activate: Box::new(|_this, _| {
+                mark_default();
+            }),
         }
     }
 }
@@ -499,9 +570,9 @@ pub struct RadioGroup<T> {
     ///
     /// The primary purpose of this callback is to notify your application
     /// that the user activated this menu item, so avoid blocking operations
-    /// here or the menu will freeze. Hand off work to your main application
-    /// logic (e.g., via channels; most unbounded channels provide a non-blocking send)
-    /// or `spawn` a new task and keep this handler lightweight. If you need to
+    /// here or the menu will freeze. Hand off work to other places
+    /// (e.g., via channels; most unbounded channels provide a non-blocking send)
+    /// or `spawn` a new task and keep this callback lightweight. If you need to
     /// update the tray after doing work elsewhere, call [`crate::Handle::update`].
     ///
     /// # Examples
@@ -552,7 +623,9 @@ impl<T> Default for RadioGroup<T> {
     fn default() -> Self {
         Self {
             selected: 0,
-            select: Box::new(|_, _, _| {}),
+            select: Box::new(|_, _, _| {
+                mark_default();
+            }),
             options: Default::default(),
         }
     }
@@ -657,6 +730,12 @@ pub(crate) struct RawMenuItem<T> {
     is_submenu: bool,
     /// Callback invoked when the item is clicked.
     pub on_clicked: Box<dyn Fn(&mut T, Option<String>) + Send>,
+    /// Callback invoked when the submenu is about to show.
+    pub on_about_to_show: Box<dyn Fn(&mut T) + Send>,
+    /// Callback invoked when the submenu is opened.
+    pub on_opened: Box<dyn Fn(&mut T) + Send>,
+    /// Callback invoked when the submenu is closed.
+    pub on_closed: Box<dyn Fn(&mut T) + Send>,
 }
 
 #[repr(u16)]
@@ -1180,7 +1259,18 @@ impl<T> Default for RawMenuItem<T> {
             disposition: Disposition::Normal,
             is_submenu: false,
             //submenu: Vec::default(),
-            on_clicked: Box::new(|_this: &mut T, _| Default::default()),
+            on_clicked: Box::new(|_this: &mut T, _| {
+                mark_default();
+            }),
+            on_about_to_show: Box::new(|_: &mut T| {
+                mark_default();
+            }),
+            on_opened: Box::new(|_this: &mut T| {
+                mark_default();
+            }),
+            on_closed: Box::new(|_this: &mut T| {
+                mark_default();
+            }),
         }
     }
 }

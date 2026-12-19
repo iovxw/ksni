@@ -4,11 +4,14 @@
 //! the tokio async runtime, a generic non-tokio runtime driven by
 //! `futures_executor`, and the blocking API.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
 #[cfg(feature = "tokio")]
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures_executor::block_on;
 use ksni::Tray;
 
 use crate::support::dbus::{DEFAULT_TIMEOUT, WATCHER_NAME, WATCHER_PATH};
@@ -82,7 +85,68 @@ impl Watcher {
     }
 
     pub fn set_host_registered(&self, value: bool) {
-        self.state.lock().unwrap().host_registered = value;
+        let changed = {
+            let mut state = self.state.lock().unwrap();
+            let old = state.host_registered;
+            state.host_registered = value;
+            old != value
+        };
+        if changed {
+            self.emit_host_registered_property(value);
+            self.emit_host_signal(if value {
+                "StatusNotifierHostRegistered"
+            } else {
+                "StatusNotifierHostUnregistered"
+            });
+        }
+    }
+
+    pub fn set_host_registered_property_only(&self, value: bool) {
+        let changed = {
+            let mut state = self.state.lock().unwrap();
+            let old = state.host_registered;
+            state.host_registered = value;
+            old != value
+        };
+        if changed {
+            self.emit_host_registered_property(value);
+        }
+    }
+
+    pub fn emit_host_registered_signal(&self) {
+        self.emit_host_signal("StatusNotifierHostRegistered");
+    }
+
+    fn emit_host_registered_property(&self, value: bool) {
+        let changed =
+            HashMap::from([("IsStatusNotifierHostRegistered", zbus::Variant::from(value))]);
+        block_on(async {
+            let emitter =
+                zbus::object_server::SignalEmitter::new(self.connection.raw(), WATCHER_PATH)
+                    .expect("signal emitter should be valid");
+            zbus::fdo::Properties::properties_changed(
+                &emitter,
+                zbus::names::InterfaceName::from_static_str_unchecked(
+                    "org.kde.StatusNotifierWatcher",
+                ),
+                changed,
+                Cow::Borrowed(&[]),
+            )
+            .await
+            .expect("PropertiesChanged should be emitted");
+        });
+    }
+
+    fn emit_host_signal(&self, signal: &str) {
+        block_on(async {
+            let emitter =
+                zbus::object_server::SignalEmitter::new(self.connection.raw(), WATCHER_PATH)
+                    .expect("signal emitter should be valid");
+            emitter
+                .emit("org.kde.StatusNotifierWatcher", signal, &())
+                .await
+                .expect("host signal should be emitted");
+        });
     }
 
     pub fn set_protocol_version(&self, value: i32) {

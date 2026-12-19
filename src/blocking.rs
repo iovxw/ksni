@@ -78,13 +78,19 @@ pub trait TrayMethods: Tray + private::Sealed {
 
     /// Assume the system has a working [StatusNotifierItem] implementation
     ///
-    /// When `true`, `Error::Watcher(ServiceUnknown("The name org.kde.StatusNotifierWatcher was not provided by any .service files"))`
-    /// (message may vary by D-Bus implementation) and [`Error::WontShow`] are treated as "soft
-    /// errors": they are routed to [`Tray::watcher_offline`] instead of causing [`spawn()`] to return
-    /// immediately.
+    /// Useful when your application may start before the desktop environment is fully
+    /// initialized. SNI support is assumed to exist but not to have started yet, so the tray may
+    /// never appear if it is truly absent.
     ///
-    /// Useful when your application may start before the desktop environment is fully initialized,
-    /// but it also means the tray may never appear if SNI support is truly absent.
+    /// When `true`, an [`Error::NoWatcher`] or an [`Error::NoHost`] does not make [`spawn()`] fail
+    /// immediately. The two error are reported to [`Tray::tray_unavailable`] instead.
+    /// The service stays alive and waits for an SNI, [`Tray::tray_available`] is called once the
+    /// SNI becomes available.
+    ///
+    /// This option only covers the case where SNI is not up yet. Failures that make SNI impossible,
+    /// such as a missing D-Bus daemon, still make [`spawn()`] fail immediately.
+    ///
+    /// Default is `fasle`.
     ///
     /// Use with caution.
     ///
@@ -180,13 +186,19 @@ impl<T: Tray> TrayServiceBuilder<T> {
 
     /// Assume the system has a working [StatusNotifierItem] implementation
     ///
-    /// When `true`, `Error::Watcher(ServiceUnknown("The name org.kde.StatusNotifierWatcher was not provided by any .service files"))`
-    /// (message may vary by D-Bus implementation) and [`Error::WontShow`] are treated as "soft
-    /// errors": they are routed to [`Tray::watcher_offline`] instead of causing [`spawn()`] to return
-    /// immediately.
+    /// Useful when your application may start before the desktop environment is fully
+    /// initialized. SNI support is assumed to exist but not to have started yet, so the tray may
+    /// never appear if it is truly absent.
     ///
-    /// Useful when your application may start before the desktop environment is fully initialized,
-    /// but it also means the tray may never appear if SNI support is truly absent.
+    /// When `true`, an [`Error::NoWatcher`] or an [`Error::NoHost`] does not make [`spawn()`] fail
+    /// immediately. The two error are reported to [`Tray::tray_unavailable`] instead.
+    /// The service stays alive and waits for an SNI, [`Tray::tray_available`] is called once the
+    /// SNI becomes available.
+    ///
+    /// This option only covers the case where SNI is not up yet. Failures that make SNI impossible,
+    /// such as a missing D-Bus daemon, still make [`spawn()`] fail immediately.
+    ///
+    /// Default is `fasle`.
     ///
     /// Use with caution.
     ///

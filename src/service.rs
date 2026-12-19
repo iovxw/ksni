@@ -19,7 +19,7 @@ use crate::dbus_interface::{
     StatusNotifierWatcherProxy, MENU_INTERFACE, MENU_PATH, SNI_INTERFACE, SNI_PATH,
 };
 use crate::menu;
-use crate::{Error, HandleRequest, OfflineReason, Tray};
+use crate::{Error, HandleRequest, Tray};
 
 static INSTANCE_COUNTER: AtomicUsize = AtomicUsize::new(1);
 
@@ -71,49 +71,7 @@ pub(crate) async fn run<T: Tray>(
         .await
         .expect("macro generated dbus Proxy should be valid");
 
-    let register_result = snw_object.register_status_notifier_item(&name).await;
-    if let Err(e) = register_result {
-        let fdo_err: zbus::fdo::Error = e.into();
-
-        if matches!(fdo_err, zbus::fdo::Error::ServiceUnknown(_)) && assume_sni_available {
-            // Flag the watcher as offline, it may appear later.
-            // Also ask the tray whether to continue or not
-            if !state
-                .lock()
-                .await
-                .tray
-                .watcher_offline(OfflineReason::Error(Error::Watcher(fdo_err)))
-            {
-                // The error was handled by watcher_offline, just Ok()
-                return Ok(Either::Left(async {}));
-            }
-        } else {
-            return if let zbus::fdo::Error::ZBus(e) = fdo_err {
-                Err(Error::Dbus(e))
-            } else {
-                Err(Error::Watcher(fdo_err))
-            };
-        }
-    }
-
-    // Note: both major SNI watcher implementations hardcode IsStatusNotifierHostRegistered = true
-    // and never meaningfully call RegisterStatusNotifierHost, so WontShow cannot occur in practice.
-    // - KDE Plasma: RegisterStatusNotifierHost is a no-op, IsStatusNotifierHostRegistered always
-    //   returns true, and StatusNotifierHostRegistered is never emitted.
-    //   https://github.com/KDE/plasma-workspace/blob/6112145c/statusnotifierwatcher/statusnotifierwatcher.cpp#L92-L100
-    // - GNOME: RegisterStatusNotifierHost returns NOT_SUPPORTED, IsStatusNotifierHostRegistered
-    //   always returns true, and StatusNotifierHostRegistered is emitted once in the constructor.
-    //   https://github.com/ubuntu/gnome-shell-extension-appindicator/blob/f187dba/statusNotifierWatcher.js#L65
-    //   https://github.com/ubuntu/gnome-shell-extension-appindicator/blob/f187dba/statusNotifierWatcher.js#L278-L280
-    if !assume_sni_available
-        && !snw_object
-            .is_status_notifier_host_registered()
-            .await
-            .map_err(|e| Error::Dbus(e))?
-    {
-        return Err(Error::WontShow);
-    }
-
+    // Subscribe before registering/querying so changes during initialization are not lost.
     let dbus_object = DBusProxy::new(&conn)
         .await
         .expect("built-in Proxy should be valid");
@@ -121,41 +79,118 @@ pub(crate) async fn run<T: Tray>(
         .receive_name_owner_changed_with_args(&[(0, "org.kde.StatusNotifierWatcher")])
         .await
         .map_err(|e| Error::Dbus(e))?;
+    let mut host_registered_signal = snw_object
+        .receive_status_notifier_host_registered()
+        .await
+        .map_err(|e| Error::Dbus(e))?;
+    let mut host_unregistered_signal = snw_object
+        .receive_status_notifier_host_unregistered()
+        .await
+        .map_err(|e| Error::Dbus(e))?;
+    let properties_proxy = zbus::fdo::PropertiesProxy::builder(&conn)
+        .destination("org.kde.StatusNotifierWatcher")
+        .path("/StatusNotifierWatcher")
+        .build()
+        .await
+        .map_err(|e| Error::Dbus(e))?;
+    let mut properties_changed_signal = properties_proxy
+        .receive_properties_changed()
+        .await
+        .map_err(|e| Error::Dbus(e))?;
+
+    let register_result = snw_object.register_status_notifier_item(&name).await;
+    let mut availability = Availability::Available;
+    let mut registered = true;
+    if let Err(e) = register_result {
+        registered = false;
+        let reason = registration_error(e);
+
+        if matches!(reason, Error::NoWatcher) && assume_sni_available {
+            // Flag the tray as unavailable, the watcher may appear later.
+            // Also ask the tray whether to continue or not
+            if !set_unavailable(&state, &mut availability, reason).await {
+                let _ = conn.close().await;
+                // The error was handled by tray_unavailable, just Ok()
+                return Ok(Either::Left(std::future::ready(())));
+            }
+        } else {
+            return Err(reason);
+        }
+    } else {
+        // Real watchers may report false until their StatusNotifierHost registers, and
+        // some implementations hardcode true. The value is per-watcher and can change
+        // over its lifetime, so always check it (see `refresh_availability` below).
+        match snw_object.is_status_notifier_host_registered().await {
+            Ok(true) => {}
+            Ok(false) if assume_sni_available => {
+                if !set_unavailable(&state, &mut availability, Error::NoHost).await {
+                    let _ = conn.close().await;
+                    return Ok(Either::Left(std::future::ready(())));
+                }
+            }
+            Ok(false) => return Err(Error::NoHost),
+            Err(e) => return Err(Error::Dbus(e)),
+        }
+    }
 
     let service_task = async move {
         loop {
             select! {
                 Some(event) = name_changed_signal.next() => {
                     let args = event.args().expect("dbus daemon should follow the specification");
-                    let service = state.lock().await;
                     match args.new_owner.as_ref() {
                         Some(_new_owner) => {
-                            if args.old_owner.is_none() {
-                                // only call the watcher_online after the watcher really offline
-                                service.tray.watcher_online();
-                            }
-
-                            if let Err(e) = snw_object.register_status_notifier_item(&name).await {
-                                let fdo_err: zbus::fdo::Error = e.into();
-                                let reason = if let zbus::fdo::Error::ZBus(e) = fdo_err {
-                                    OfflineReason::Error(Error::Dbus(e))
-                                } else {
-                                    OfflineReason::Error(Error::Watcher(fdo_err))
-                                };
-                                if !service.tray.watcher_offline(reason) {
-                                    let _ = conn.close().await;
-                                    break;
+                            match snw_object.register_status_notifier_item(&name).await {
+                                Ok(()) => {
+                                    registered = true;
+                                    if !refresh_availability(&state, &snw_object, &mut availability)
+                                        .await
+                                    {
+                                        let _ = conn.close().await;
+                                        break;
+                                    }
+                                }
+                                Err(e) => {
+                                    registered = false;
+                                    let reason = registration_error(e);
+                                    if !set_unavailable(&state, &mut availability, reason).await {
+                                        let _ = conn.close().await;
+                                        break;
+                                    }
                                 }
                             }
-                            // No need to check is_status_notifier_host_registered here:
-                            // real watcher implementations always return true for it (see comment above).
                         }
                         None => {
-                            if !service.tray.watcher_offline(OfflineReason::No) {
+                            registered = false;
+                            if !set_unavailable(&state, &mut availability, Error::NoWatcher).await {
                                 let _ = conn.close().await;
                                 break;
                             }
                         }
+                    }
+                }
+                Some(_) = host_registered_signal.next() => {
+                    if registered
+                        && !refresh_availability(&state, &snw_object, &mut availability).await
+                    {
+                        let _ = conn.close().await;
+                        break;
+                    }
+                }
+                Some(_) = host_unregistered_signal.next() => {
+                    if registered
+                        && !refresh_availability(&state, &snw_object, &mut availability).await
+                    {
+                        let _ = conn.close().await;
+                        break;
+                    }
+                }
+                Some(_) = properties_changed_signal.next() => {
+                    if registered
+                        && !refresh_availability(&state, &snw_object, &mut availability).await
+                    {
+                        let _ = conn.close().await;
+                        break;
                     }
                 }
                 Some(msg) = handle_rx.recv() => {
@@ -179,6 +214,81 @@ pub(crate) async fn run<T: Tray>(
         }
     };
     Ok(Either::Right(service_task))
+}
+
+fn registration_error(e: zbus::Error) -> Error {
+    let no_watcher = matches!(
+        &e,
+        zbus::Error::FDO(fdo_err)
+            if matches!(
+                fdo_err.as_ref(),
+                zbus::fdo::Error::ServiceUnknown(_) | zbus::fdo::Error::NameHasNoOwner(_)
+            )
+    );
+    if no_watcher {
+        Error::NoWatcher
+    } else {
+        Error::Dbus(e)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UnavailableKind {
+    NoWatcher,
+    NoHost,
+    Error,
+}
+
+impl From<&Error> for UnavailableKind {
+    fn from(error: &Error) -> Self {
+        match error {
+            Error::NoWatcher => Self::NoWatcher,
+            Error::NoHost => Self::NoHost,
+            _ => Self::Error,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Availability {
+    Available,
+    Unavailable(UnavailableKind),
+}
+
+async fn set_available<T: Tray>(state: &Arc<Mutex<State<T>>>, availability: &mut Availability) {
+    if *availability == Availability::Available {
+        return;
+    }
+    *availability = Availability::Available;
+    state.lock().await.tray.tray_available();
+}
+
+async fn set_unavailable<T: Tray>(
+    state: &Arc<Mutex<State<T>>>,
+    availability: &mut Availability,
+    reason: Error,
+) -> bool {
+    let kind = UnavailableKind::from(&reason);
+    if *availability == Availability::Unavailable(kind) {
+        return true;
+    }
+    *availability = Availability::Unavailable(kind);
+    state.lock().await.tray.tray_unavailable(reason)
+}
+
+async fn refresh_availability<T: Tray>(
+    state: &Arc<Mutex<State<T>>>,
+    snw_object: &StatusNotifierWatcherProxy<'_>,
+    availability: &mut Availability,
+) -> bool {
+    match snw_object.is_status_notifier_host_registered().await {
+        Ok(true) => {
+            set_available(state, availability).await;
+            true
+        }
+        Ok(false) => set_unavailable(state, availability, Error::NoHost).await,
+        Err(e) => set_unavailable(state, availability, Error::Dbus(e)).await,
+    }
 }
 
 pub(crate) struct State<T> {

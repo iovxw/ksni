@@ -58,6 +58,10 @@ pub mod connection {
 pub struct Connection(zbus::Connection);
 
 impl Connection {
+    pub(crate) fn raw(&self) -> &zbus::Connection {
+        &self.0
+    }
+
     pub fn close(self) -> zbus::Result<()> {
         block_on(self.0.close())
     }

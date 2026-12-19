@@ -162,7 +162,10 @@ pub trait Tray: Sized + Send + 'static {
     /// to the timeout configured by [`TrayMethods::xdg_token_timeout`] for it.
     ///
     /// [XDG activation token]: https://wayland.app/protocols/xdg-activation-v1
-    fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
+    // the default impl doesn't use this parameter, but it should be used by user, so keep the name
+    // without _ for autocomplete
+    #[allow(unused_variables)]
+    fn activate(&mut self, x: i32, y: i32, xdg_token: Option<String>) {
         mark_default::<tray_hook::Activate>();
     }
 
@@ -180,7 +183,10 @@ pub trait Tray: Sized + Send + 'static {
     /// event, if any.
     ///
     /// [XDG activation token]: https://wayland.app/protocols/xdg-activation-v1
-    fn secondary_activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
+    // the default impl doesn't use this parameter, but it should be used by user, so keep the name
+    // without _ for autocomplete
+    #[allow(unused_variables)]
+    fn secondary_activate(&mut self, x: i32, y: i32, xdg_token: Option<String>) {
         mark_default::<tray_hook::SecondaryActivate>();
     }
 
@@ -195,7 +201,10 @@ pub trait Tray: Sized + Send + 'static {
     /// event, if any.
     ///
     /// [XDG activation token]: https://wayland.app/protocols/xdg-activation-v1
-    fn scroll(&mut self, _delta: i32, _orientation: Orientation, _xdg_token: Option<String>) {
+    // the default impl doesn't use this parameter, but it should be used by user, so keep the name
+    // without _ for autocomplete
+    #[allow(unused_variables)]
+    fn scroll(&mut self, delta: i32, orientation: Orientation, xdg_token: Option<String>) {
         mark_default::<tray_hook::Scroll>();
     }
 
@@ -333,24 +342,27 @@ pub trait Tray: Sized + Send + 'static {
         mark_default::<tray_hook::MenuClose>();
     }
 
-    /// The `org.kde.StatusNotifierWatcher` is back to online
+    /// The tray is currently unavailable for display to the user
     ///
-    /// This method will only be called after [`watcher_offline`]
+    /// Called when the system [StatusNotifierItem] goes away. See [`Error`] for details.
     ///
-    /// [`watcher_offline`]: Self::watcher_offline
-    fn watcher_online(&self) {}
-
-    /// The `org.kde.StatusNotifierWatcher` is offline
+    /// You can set up a fallback tray here. Return `false` to shut down the tray service.
     ///
-    /// You can setup a fallback tray here, see [`OfflineReason`] for details
-    ///
-    /// Return `false` to shutdown the tray service
-    // the default impl don't use this parameter, but it should be used by user, so keep the name
+    /// [StatusNotifierItem]: https://www.freedesktop.org/wiki/Specifications/StatusNotifierItem/StatusNotifierItem/
+    // the default impl doesn't use this parameter, but it should be used by user, so keep the name
     // without _ for autocomplete
     #[allow(unused_variables)]
-    fn watcher_offline(&self, reason: OfflineReason) -> bool {
+    fn tray_unavailable(&self, reason: Error) -> bool {
         true
     }
+
+    /// The tray is available again
+    ///
+    /// Called after the system [StatusNotifierItem] returns, indicating recovery from a previously
+    /// reported [`Self::tray_unavailable`] state.
+    ///
+    /// [StatusNotifierItem]: https://www.freedesktop.org/wiki/Specifications/StatusNotifierItem/StatusNotifierItem/
+    fn tray_available(&self) {}
 
     /// The Ayatana-specific non-standard `IconAccessibleDesc` property
     ///
@@ -446,67 +458,64 @@ pub trait Tray: Sized + Send + 'static {
     }
 }
 
-/// Why is the tray offline
-#[derive(Debug)]
-#[non_exhaustive]
-pub enum OfflineReason {
-    /// The [StatusNotifierWatcher] just go offline with no reason nor any error
-    ///
-    /// # What could cause this?
-    /// - User restarted the shell in GNOME on Xorg
-    ///   - In this case, the watcher will back online quickly
-    /// - User disabled the tray plugin in their desktop environment
-    ///   - The watcher will back, or never
-    ///   - Consider setting a fallback tray
-    ///
-    /// [StatusNotifierWatcher]: https://www.freedesktop.org/wiki/Specifications/StatusNotifierItem/StatusNotifierWatcher/
-    No,
-    /// An error occurred while the tray was running
-    Error(Error),
-}
-
-/// An error while connecting to the [StatusNotifierWatcher]
+/// An error while starting or running the tray service
 ///
-/// [StatusNotifierWatcher]: https://www.freedesktop.org/wiki/Specifications/StatusNotifierItem/StatusNotifierWatcher/
+/// Also passed to [`Tray::tray_unavailable`] when the tray becomes unavailable.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
-    /// D-Bus connection error
+    /// The [StatusNotifierWatcher] is not available
     ///
-    /// Can not connect to the system D-Bus daemon, or encounter an error during the connection.
-    /// The system may not have a D-Bus daemon (which is extremely rare in Linux desktop) or you
-    /// are in a sandbox environment which didn't configured correctly.
-    Dbus(zbus::Error),
-    /// Failed to register to the [StatusNotifierWatcher]
+    /// # What this means
     ///
-    /// Current desktop environment does not support the [StatusNotifierItem] specification or the
-    /// plugin that adds support is not running.
+    /// ## Returned from [`TrayMethods::spawn`]
+    ///
+    /// 1. The tray starts before the desktop environment.
+    ///   - Try [`TrayMethods::assume_sni_available`]
+    /// 2. The current environment does not support the [StatusNotifierItem] specification.
+    ///   - Consider setting a fallback tray
+    ///
+    /// ## Received in [`Tray::tray_unavailable`]
+    ///
+    /// 1. The desktop environment or tray plugin is restarting.
+    /// 2. The session is temporarily unavailable, such as while the screen is locked.
+    ///
+    /// In most cases, no action is needed, the watcher will become available again automatically.
     ///
     /// [StatusNotifierWatcher]: https://www.freedesktop.org/wiki/Specifications/StatusNotifierItem/StatusNotifierWatcher/
-    /// [StatusNotifierItem]: https://www.freedesktop.org/wiki/Specifications/StatusNotifierItem/
-    Watcher(zbus::fdo::Error),
-    /// The tray was successfully created but can not be displayed due to no [StatusNotifierHost]
-    /// exists
+    /// [StatusNotifierItem]: https://www.freedesktop.org/wiki/Specifications/StatusNotifierItem/StatusNotifierItem/
+    NoWatcher,
+    /// The tray can not be displayed because no [StatusNotifierHost]
     ///
-    /// The [StatusNotifierItem] specification recommend you "should fall back using the
-    /// [Freedesktop System tray] specification"
+    /// A [StatusNotifierWatcher] exists, but no [StatusNotifierHost] is registered.
+    /// A host is the process that actually renders tray items, so the tray cannot be displayed
+    /// until a host registers with the watcher.
+    ///
+    /// In most implementations, both the Watcher and the Host are in the same process, so this 
+    /// error is quite rare. 
     ///
     /// Starting the tray before the initialization of the desktop environment finished may
-    /// cause this error
+    /// cause this error. Try [`TrayMethods::assume_sni_available`].
     ///
     /// [StatusNotifierHost]: https://www.freedesktop.org/wiki/Specifications/StatusNotifierItem/StatusNotifierHost/
-    /// [StatusNotifierItem]: https://www.freedesktop.org/wiki/Specifications/StatusNotifierItem/
-    /// [Freedesktop System tray]: https://specifications.freedesktop.org/systemtray-spec/0.4/
-    WontShow,
+    /// [StatusNotifierWatcher]: https://www.freedesktop.org/wiki/Specifications/StatusNotifierItem/StatusNotifierWatcher/
+    NoHost,
+    /// D-Bus communication or call error
+    ///
+    /// Can not connect to the session D-Bus daemon, or encounter an error during a D-Bus call.
+    ///
+    /// The system may not have a D-Bus daemon (which is extremely rare in Linux desktop) or you
+    /// are in a sandbox environment which is not configured correctly.
+    Dbus(zbus::Error),
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         use Error::*;
         match self {
-            Dbus(e) => write!(f, "D-Bus connection error: {e}"),
-            Watcher(e) => write!(f, "failed to register to the StatusNotifierWatcher: {e}"),
-            WontShow => write!(f, "no StatusNotifierHost exists"),
+            NoWatcher => write!(f, "no StatusNotifierWatcher is available"),
+            NoHost => write!(f, "no StatusNotifierHost is registered"),
+            Dbus(e) => write!(f, "D-Bus error: {e}"),
         }
     }
 }
@@ -515,9 +524,9 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         use Error::*;
         match self {
+            NoWatcher => None,
+            NoHost => None,
             Dbus(e) => e.source(),
-            Watcher(e) => e.source(),
-            WontShow => None,
         }
     }
 }
@@ -605,13 +614,19 @@ pub trait TrayMethods: Tray + private::Sealed {
 
     /// Assume the system has a working [StatusNotifierItem] implementation
     ///
-    /// When `true`, `Error::Watcher(ServiceUnknown("The name org.kde.StatusNotifierWatcher was not provided by any .service files"))`
-    /// (message may vary by D-Bus implementation) and [`Error::WontShow`] are treated as "soft
-    /// errors": they are routed to [`Tray::watcher_offline`] instead of causing [`spawn()`] to return
-    /// immediately.
+    /// Useful when your application may start before the desktop environment is fully
+    /// initialized. SNI support is assumed to exist but not to have started yet, so the tray may
+    /// never appear if it is truly absent.
     ///
-    /// Useful when your application may start before the desktop environment is fully initialized,
-    /// but it also means the tray may never appear if SNI support is truly absent.
+    /// When `true`, an [`Error::NoWatcher`] or an [`Error::NoHost`] does not make [`spawn()`] fail
+    /// immediately. The two error are reported to [`Tray::tray_unavailable`] instead.
+    /// The service stays alive and waits for an SNI, [`Tray::tray_available`] is called once the
+    /// SNI becomes available.
+    ///
+    /// This option only covers the case where SNI is not up yet. Failures that make SNI impossible,
+    /// such as a missing D-Bus daemon, still make [`spawn()`] fail immediately.
+    ///
+    /// Default is `fasle`.
     ///
     /// Use with caution.
     ///
@@ -722,13 +737,19 @@ impl<T: Tray> TrayServiceBuilder<T> {
 
     /// Assume the system has a working [StatusNotifierItem] implementation
     ///
-    /// When `true`, `Error::Watcher(ServiceUnknown("The name org.kde.StatusNotifierWatcher was not provided by any .service files"))`
-    /// (message may vary by D-Bus implementation) and [`Error::WontShow`] are treated as "soft
-    /// errors": they are routed to [`Tray::watcher_offline`] instead of causing [`spawn()`] to return
-    /// immediately.
+    /// Useful when your application may start before the desktop environment is fully
+    /// initialized. SNI support is assumed to exist but not to have started yet, so the tray may
+    /// never appear if it is truly absent.
     ///
-    /// Useful when your application may start before the desktop environment is fully initialized,
-    /// but it also means the tray may never appear if SNI support is truly absent.
+    /// When `true`, an [`Error::NoWatcher`] or an [`Error::NoHost`] does not make [`spawn()`] fail
+    /// immediately. The two error are reported to [`Tray::tray_unavailable`] instead.
+    /// The service stays alive and waits for an SNI, [`Tray::tray_available`] is called once the
+    /// SNI becomes available.
+    ///
+    /// This option only covers the case where SNI is not up yet. Failures that make SNI impossible,
+    /// such as a missing D-Bus daemon, still make [`spawn()`] fail immediately.
+    ///
+    /// Default is `fasle`.
     ///
     /// Use with caution.
     ///

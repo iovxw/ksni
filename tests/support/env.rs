@@ -101,18 +101,6 @@ impl Watcher {
         }
     }
 
-    pub fn set_host_registered_property_only(&self, value: bool) {
-        let changed = {
-            let mut state = self.state.lock().unwrap();
-            let old = state.host_registered;
-            state.host_registered = value;
-            old != value
-        };
-        if changed {
-            self.emit_host_registered_property(value);
-        }
-    }
-
     pub fn emit_host_registered_signal(&self) {
         self.emit_host_signal("StatusNotifierHostRegistered");
     }

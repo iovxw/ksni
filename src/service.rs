@@ -23,6 +23,28 @@ use crate::{Error, HandleRequest, Tray};
 
 static INSTANCE_COUNTER: AtomicUsize = AtomicUsize::new(1);
 
+async fn register_item(watcher: &StatusNotifierWatcherProxy<'_>, name: &str) -> Result<(), Error> {
+    match watcher.register_status_notifier_item(name).await {
+        Ok(()) => Ok(()),
+        Err(zbus::Error::FDO(fdo_err))
+            if matches!(
+                fdo_err.as_ref(),
+                zbus::fdo::Error::ServiceUnknown(_) | zbus::fdo::Error::NameHasNoOwner(_)
+            ) =>
+        {
+            Err(Error::NoWatcher)
+        }
+        Err(e) => Err(Error::Dbus(e)),
+    }
+}
+
+async fn query_host(watcher: &StatusNotifierWatcherProxy<'_>) -> Result<bool, Error> {
+    watcher
+        .is_status_notifier_host_registered()
+        .await
+        .map_err(Error::Dbus)
+}
+
 pub(crate) async fn run<T: Tray>(
     service: Service<T>,
     mut handle_rx: mpsc::UnboundedReceiver<HandleRequest>,
@@ -90,32 +112,21 @@ pub(crate) async fn run<T: Tray>(
     let mut watcher_exists = true;
     let mut host_exists = true;
 
-    match snw_object.register_status_notifier_item(&name).await {
+    match register_item(&snw_object, &name).await {
         Ok(()) => {
-            // Real watchers may report false until their StatusNotifierHost registers.
-            match snw_object.is_status_notifier_host_registered().await {
-                Ok(true) => {}
-                Ok(false) if assume_sni_available => {
+            if !query_host(&snw_object).await? {
+                if assume_sni_available {
                     host_exists = false;
                     if !state.lock().await.tray.tray_unavailable(Error::NoHost) {
                         let _ = conn.close().await;
                         return Ok(Either::Left(std::future::ready(())));
                     }
+                } else {
+                    return Err(Error::NoHost);
                 }
-                Ok(false) => return Err(Error::NoHost),
-                Err(e) => return Err(Error::Dbus(e)),
             }
         }
-        Err(zbus::Error::FDO(fdo_err))
-            if matches!(
-                fdo_err.as_ref(),
-                zbus::fdo::Error::ServiceUnknown(_) | zbus::fdo::Error::NameHasNoOwner(_)
-            ) =>
-        {
-            if !assume_sni_available {
-                return Err(Error::NoWatcher);
-            }
-
+        Err(Error::NoWatcher) if assume_sni_available => {
             watcher_exists = false;
             host_exists = false;
             if !state.lock().await.tray.tray_unavailable(Error::NoWatcher) {
@@ -124,7 +135,7 @@ pub(crate) async fn run<T: Tray>(
                 return Ok(Either::Left(std::future::ready(())));
             }
         }
-        Err(e) => return Err(Error::Dbus(e)),
+        Err(e) => return Err(e),
     }
 
     let service_task = async move {
@@ -132,14 +143,13 @@ pub(crate) async fn run<T: Tray>(
             select! {
                 Some(event) = name_changed_signal.next() => {
                     let args = event.args().expect("dbus daemon should follow the specification");
-                    let was_watcher_exists = watcher_exists;
                     let was_available = watcher_exists && host_exists;
                     match args.new_owner.as_ref() {
                         Some(_new_owner) => {
-                            match snw_object.register_status_notifier_item(&name).await {
+                            match register_item(&snw_object, &name).await {
                                 Ok(()) => {
                                     watcher_exists = true;
-                                    match snw_object.is_status_notifier_host_registered().await {
+                                    match query_host(&snw_object).await {
                                         Ok(true) => {
                                             host_exists = true;
                                             if !was_available {
@@ -148,26 +158,23 @@ pub(crate) async fn run<T: Tray>(
                                         }
                                         Ok(false) => {
                                             host_exists = false;
-                                            if was_available || !was_watcher_exists {
-                                                if !state
-                                                    .lock()
-                                                    .await
-                                                    .tray
-                                                    .tray_unavailable(Error::NoHost)
-                                                {
-                                                    let _ = conn.close().await;
-                                                    break;
-                                                }
+                                            if !state
+                                                .lock()
+                                                .await
+                                                .tray
+                                                .tray_unavailable(Error::NoHost)
+                                            {
+                                                let _ = conn.close().await;
+                                                break;
                                             }
                                         }
-                                        Err(e) => {
-                                            watcher_exists = true;
+                                        Err(reason) => {
                                             host_exists = false;
                                             if !state
                                                 .lock()
                                                 .await
                                                 .tray
-                                                .tray_unavailable(Error::Dbus(e))
+                                                .tray_unavailable(reason)
                                             {
                                                 let _ = conn.close().await;
                                                 break;
@@ -175,10 +182,10 @@ pub(crate) async fn run<T: Tray>(
                                         }
                                     }
                                 }
-                                Err(e) => {
+                                Err(reason) => {
                                     watcher_exists = false;
                                     host_exists = false;
-                                    if !state.lock().await.tray.tray_unavailable(Error::Dbus(e)) {
+                                    if !state.lock().await.tray.tray_unavailable(reason) {
                                         let _ = conn.close().await;
                                         break;
                                     }

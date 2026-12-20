@@ -14,7 +14,7 @@ pub fn ayatana_absent<E: Env>() {
     let env = E::new();
 
     let watcher = Watcher::start(true, None);
-    let (tray, _) = TestTray::<false>::new("runtime-protocol-tray");
+    let (tray, _) = TestTray::<false>::new("runtime-protocol-tray", (), |_| Vec::new());
     let handle = env
         .spawn_tray(tray, SpawnOptions::default())
         .expect("tray should start");

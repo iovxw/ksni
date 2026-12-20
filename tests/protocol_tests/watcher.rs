@@ -5,7 +5,7 @@ use crate::support::fixtures::{snapshot_events, RegisterItemError, TestTray, Una
 pub fn dynamic_watcher_properties<E: Env>() {
     let env = E::new();
     let watcher = Watcher::start(true, None);
-    let (tray, _) = TestTray::<false>::new("runtime-protocol-tray");
+    let (tray, _) = TestTray::<false>::new("runtime-protocol-tray", (), |_| Vec::new());
     let handle = env
         .spawn_tray(tray, SpawnOptions::default())
         .expect("tray should start");
@@ -38,7 +38,7 @@ pub fn dynamic_watcher_properties<E: Env>() {
 pub fn tray_unavailable_stops_service<E: Env>() {
     let env = E::new();
     let watcher = Watcher::start(true, None);
-    let (mut tray, _) = TestTray::<false>::new("runtime-protocol-tray");
+    let (mut tray, _) = TestTray::<false>::new("runtime-protocol-tray", (), |_| Vec::new());
     tray.continue_on_unavailable = false;
     let handle = env
         .spawn_tray(tray, SpawnOptions::default())
@@ -55,7 +55,7 @@ pub fn tray_unavailable_stops_service<E: Env>() {
 
 pub fn watcher_multiple_unavailable_available_cycles<E: Env>() {
     let env = E::new();
-    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray");
+    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray", (), |_| Vec::new());
     let mut watcher = Watcher::start(true, None);
     let handle = env
         .spawn_tray(tray, SpawnOptions::default())
@@ -90,7 +90,7 @@ pub fn watcher_multiple_unavailable_available_cycles<E: Env>() {
 pub fn watcher_reregistration_failure<E: Env>() {
     let env = E::new();
     let watcher = Watcher::start(true, None);
-    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray");
+    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray", (), |_| Vec::new());
     let handle = env
         .spawn_tray(tray, SpawnOptions::default())
         .expect("tray should start");
@@ -132,7 +132,7 @@ pub fn watcher_reregistration_failure<E: Env>() {
 pub fn watcher_restart_checks_host_registration<E: Env>() {
     let env = E::new();
     let watcher = Watcher::start(true, None);
-    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray");
+    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray", (), |_| Vec::new());
     let handle = env
         .spawn_tray(tray, SpawnOptions::default())
         .expect("tray should start");

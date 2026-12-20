@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use ksni::menu::{CheckmarkItem, Disposition, RadioGroup, RadioItem, StandardItem, Submenu};
+use ksni::MenuItem;
 use zbus::OwnedVariant;
 
 use crate::support::dbus::{
@@ -10,10 +12,175 @@ use crate::support::dbus::{
 use crate::support::env::{wait_for_item_registration, Env, SpawnOptions, Watcher};
 use crate::support::fixtures::{snapshot_events, CallbackProbe, TestTray};
 
+struct MenuState {
+    standard_label: String,
+    checkmark_checked: bool,
+    extra_submenu_child: bool,
+    radio_selected: usize,
+    include_extra_item: bool,
+}
+
+impl Default for MenuState {
+    fn default() -> Self {
+        Self {
+            standard_label: "Open".into(),
+            checkmark_checked: true,
+            extra_submenu_child: false,
+            radio_selected: 1,
+            include_extra_item: false,
+        }
+    }
+}
+
+fn menu(tray: &TestTray<false, MenuState>) -> Vec<MenuItem<TestTray<false, MenuState>>> {
+    let state = &tray.state;
+    let mut items = vec![
+        StandardItem {
+            label: state.standard_label.clone(),
+            // Empty sends no `accessible-desc`: the protocol tests' property
+            // lists stay exactly as they were.
+            accessible_desc: String::new(),
+            enabled: true,
+            visible: true,
+            icon_name: "open-icon".into(),
+            icon_data: vec![1, 2, 3, 4],
+            shortcut: vec![vec!["Control".into(), "O".into()]],
+            disposition: Disposition::Informative,
+            activate: Box::new(|tray: &mut TestTray<false, MenuState>, token| {
+                let mut events = tray.events.lock().unwrap();
+                events.menu_clicks.push("standard".into());
+                events.menu_click_tokens.push(token);
+            }),
+        }
+        .into(),
+        CheckmarkItem {
+            label: "Pinned".into(),
+            checked: state.checkmark_checked,
+            activate: Box::new(|tray: &mut TestTray<false, MenuState>, _token| {
+                tray.state.checkmark_checked = !tray.state.checkmark_checked;
+                tray.events
+                    .lock()
+                    .unwrap()
+                    .menu_clicks
+                    .push("checkmark".into());
+            }),
+            ..Default::default()
+        }
+        .into(),
+        Submenu {
+            label: "More".into(),
+            open: Box::new(|tray: &mut TestTray<false, MenuState>| {
+                tray.events
+                    .lock()
+                    .unwrap()
+                    .menu_opens
+                    .push("submenu".into());
+            }),
+            close: Box::new(|tray: &mut TestTray<false, MenuState>| {
+                tray.events
+                    .lock()
+                    .unwrap()
+                    .menu_closes
+                    .push("submenu".into());
+            }),
+            submenu: {
+                let mut children = vec![StandardItem {
+                    label: "Nested".into(),
+                    activate: Box::new(|tray: &mut TestTray<false, MenuState>, _token| {
+                        tray.events
+                            .lock()
+                            .unwrap()
+                            .menu_clicks
+                            .push("submenu-child".into());
+                    }),
+                    ..Default::default()
+                }
+                .into()];
+                if state.extra_submenu_child {
+                    children.push(
+                        StandardItem {
+                            label: "Nested extra".into(),
+                            activate: Box::new(|tray: &mut TestTray<false, MenuState>, _token| {
+                                tray.events
+                                    .lock()
+                                    .unwrap()
+                                    .menu_clicks
+                                    .push("submenu-extra".into());
+                            }),
+                            ..Default::default()
+                        }
+                        .into(),
+                    );
+                }
+                children
+            },
+            ..Default::default()
+        }
+        .into(),
+        RadioGroup {
+            selected: state.radio_selected,
+            select: Box::new(|tray: &mut TestTray<false, MenuState>, index, _token| {
+                tray.state.radio_selected = index;
+                tray.events
+                    .lock()
+                    .unwrap()
+                    .menu_clicks
+                    .push(format!("radio:{index}"));
+            }),
+            options: vec![
+                RadioItem {
+                    label: "Mode A".into(),
+                    ..Default::default()
+                },
+                RadioItem {
+                    label: "Mode B".into(),
+                    disposition: Disposition::Warning,
+                    ..Default::default()
+                },
+            ],
+        }
+        .into(),
+    ];
+
+    if state.include_extra_item {
+        items.push(
+            StandardItem {
+                label: "Extra".into(),
+                activate: Box::new(|tray: &mut TestTray<false, MenuState>, _token| {
+                    tray.events.lock().unwrap().menu_clicks.push("extra".into());
+                }),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+
+    items
+}
+
+fn about_to_show_menu(tray: &TestTray<false, bool>) -> Vec<MenuItem<TestTray<false, bool>>> {
+    let mut items = vec![StandardItem {
+        label: "Open".into(),
+        ..Default::default()
+    }
+    .into()];
+    if tray.state {
+        items.push(
+            StandardItem {
+                label: "Extra".into(),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    items
+}
+
 pub fn dbusmenu<E: Env>() {
     let env = E::new();
     let watcher = Watcher::start(true, None);
-    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray");
+    let (tray, events) =
+        TestTray::<false, MenuState>::new("runtime-protocol-tray", MenuState::default(), menu);
     let handle = env
         .spawn_tray(tray, SpawnOptions::default())
         .expect("tray should start");
@@ -32,8 +199,8 @@ pub fn dbusmenu<E: Env>() {
         )
     };
     env.update_tray(&handle, |tray| {
-        tray.standard_label = "Open updated".into();
-        tray.checkmark_checked = false;
+        tray.state.standard_label = "Open updated".into();
+        tray.state.checkmark_checked = false;
     })
     .expect("tray should still be alive for updates");
     {
@@ -55,7 +222,7 @@ pub fn dbusmenu<E: Env>() {
     let layout_updated =
         { spawn_signal_waiter(&service_name, MENU_PATH, MENU_INTERFACE, "LayoutUpdated") };
     env.update_tray(&handle, |tray| {
-        tray.include_extra_item = true;
+        tray.state.include_extra_item = true;
     })
     .expect("tray should still be alive for layout updates");
     let (revision, root_children_before, submenu_id) = {
@@ -82,7 +249,7 @@ pub fn dbusmenu<E: Env>() {
     let layout_updated =
         { spawn_signal_waiter(&service_name, MENU_PATH, MENU_INTERFACE, "LayoutUpdated") };
     env.update_tray(&handle, |tray| {
-        tray.extra_submenu_child = true;
+        tray.state.extra_submenu_child = true;
     })
     .expect("tray should still be alive for submenu layout updates");
     {
@@ -129,8 +296,11 @@ pub fn dbusmenu<E: Env>() {
 pub fn menu_about_to_show_dynamic<E: Env>() {
     let env = E::new();
     let watcher = Watcher::start(true, None);
-    let (mut tray, _events) = TestTray::<false>::new("runtime-protocol-tray");
-    tray.menu_about_to_show_extra = true;
+    let (tray, _events) =
+        TestTray::<false, bool>::new("runtime-protocol-tray", false, about_to_show_menu);
+    let tray = tray.with_menu_about_to_show(|tray| {
+        tray.state = !tray.state;
+    });
     let handle = env
         .spawn_tray(tray, SpawnOptions::default())
         .expect("tray should start");
@@ -184,10 +354,23 @@ pub fn menu_about_to_show_dynamic<E: Env>() {
 pub fn menu_item_optional_properties<E: Env>() {
     let env = E::new();
     let watcher = Watcher::start(true, None);
-    let (mut tray, _) = TestTray::<false>::new("runtime-protocol-tray");
-    tray.standard_enabled = false;
-    tray.standard_visible = false;
-    tray.include_separator = true;
+    let (tray, _) = TestTray::<false>::new("runtime-protocol-tray", (), |_| {
+        vec![
+            StandardItem {
+                label: "Open".into(),
+                accessible_desc: String::new(),
+                enabled: false,
+                visible: false,
+                icon_name: "open-icon".into(),
+                icon_data: vec![1, 2, 3, 4],
+                shortcut: vec![vec!["Control".into(), "O".into()]],
+                disposition: Disposition::Informative,
+                ..Default::default()
+            }
+            .into(),
+            MenuItem::Separator,
+        ]
+    });
     let handle = env
         .spawn_tray(tray, SpawnOptions::default())
         .expect("tray should start");
@@ -986,7 +1169,32 @@ fn dbusmenu_assertions(connection: &Connection, service_name: &str, events: &Cal
 pub fn submenu_open_close_callbacks<E: Env>() {
     let env = E::new();
     let _watcher = Watcher::start(true, None);
-    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray");
+    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray", (), |_| {
+        vec![Submenu {
+            label: "More".into(),
+            open: Box::new(|tray: &mut TestTray<false>| {
+                tray.events
+                    .lock()
+                    .unwrap()
+                    .menu_opens
+                    .push("submenu".into());
+            }),
+            close: Box::new(|tray: &mut TestTray<false>| {
+                tray.events
+                    .lock()
+                    .unwrap()
+                    .menu_closes
+                    .push("submenu".into());
+            }),
+            submenu: vec![StandardItem {
+                label: "Nested".into(),
+                ..Default::default()
+            }
+            .into()],
+            ..Default::default()
+        }
+        .into()]
+    });
     let handle = env
         .spawn_tray(tray, SpawnOptions::default())
         .expect("tray should start");

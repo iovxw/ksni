@@ -15,7 +15,7 @@ use crate::support::fixtures::{snapshot_events, CallbackProbe, TestTray};
 pub fn status_notifier_item<E: Env>() {
     let env = E::new();
     let watcher = Watcher::start(true, None);
-    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray");
+    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray", (), |_| Vec::new());
     let handle = env
         .spawn_tray(tray, SpawnOptions::default())
         .expect("tray should start");
@@ -126,7 +126,7 @@ pub fn status_notifier_item<E: Env>() {
 pub fn non_standard_compatibility<E: Env>() {
     let env = E::new();
     let watcher = Watcher::start(true, None);
-    let (tray, _) = TestTray::<true>::new("runtime-protocol-tray");
+    let (tray, _) = TestTray::<true>::new("runtime-protocol-tray", (), |_| Vec::new());
     let handle = env
         .spawn_tray(tray, SpawnOptions::default())
         .expect("tray should start");

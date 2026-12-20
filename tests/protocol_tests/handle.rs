@@ -5,7 +5,7 @@ use crate::support::fixtures::TestTray;
 pub fn handle_is_closed<E: Env>() {
     let env = E::new();
     let watcher = Watcher::start(true, None);
-    let (tray, _) = TestTray::<false>::new("runtime-protocol-tray");
+    let (tray, _) = TestTray::<false>::new("runtime-protocol-tray", (), |_| Vec::new());
     let handle = env
         .spawn_tray(tray, SpawnOptions::default())
         .expect("tray should start");
@@ -26,7 +26,7 @@ pub fn handle_is_closed<E: Env>() {
 pub fn handle_clone<E: Env>() {
     let env = E::new();
     let watcher = Watcher::start(true, None);
-    let (tray, _) = TestTray::<false>::new("runtime-protocol-tray");
+    let (tray, _) = TestTray::<false>::new("runtime-protocol-tray", (), |_| Vec::new());
     let handle = env
         .spawn_tray(tray, SpawnOptions::default())
         .expect("tray should start");
@@ -62,7 +62,7 @@ pub fn handle_clone<E: Env>() {
 pub fn update_after_shutdown_returns_none<E: Env>() {
     let env = E::new();
     let watcher = Watcher::start(true, None);
-    let (tray, _) = TestTray::<false>::new("runtime-protocol-tray");
+    let (tray, _) = TestTray::<false>::new("runtime-protocol-tray", (), |_| Vec::new());
     let handle = env
         .spawn_tray(tray, SpawnOptions::default())
         .expect("tray should start");

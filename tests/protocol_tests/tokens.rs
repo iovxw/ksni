@@ -1,5 +1,7 @@
 use std::time::{Duration, Instant};
 
+use ksni::menu::StandardItem;
+use ksni::MenuItem;
 use zbus::OwnedVariant;
 
 use crate::support::dbus::{
@@ -9,13 +11,26 @@ use crate::support::dbus::{
 use crate::support::env::{wait_for_item_registration, Env, SpawnOptions, Watcher};
 use crate::support::fixtures::{snapshot_events, CallbackProbe, TestTray};
 
+fn token_menu(_tray: &TestTray<false>) -> Vec<MenuItem<TestTray<false>>> {
+    vec![StandardItem {
+        label: "Open".into(),
+        activate: Box::new(|tray: &mut TestTray<false>, token| {
+            let mut events = tray.events.lock().unwrap();
+            events.menu_clicks.push("standard".into());
+            events.menu_click_tokens.push(token);
+        }),
+        ..Default::default()
+    }
+    .into()]
+}
+
 /// Drives the tray the way the reference hosts do and checks that every event
 /// callback receives the token for its own event. See
 /// `xdg_activation_token_assertions` in this module for the exact sequences.
 pub fn xdg_activation_token<E: Env>() {
     let env = E::new();
     let watcher = Watcher::start(true, None);
-    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray");
+    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray", (), token_menu);
     let handle = env
         .spawn_tray(tray, SpawnOptions::default())
         .expect("tray should start");
@@ -35,7 +50,7 @@ pub fn xdg_activation_token<E: Env>() {
 pub fn xdg_activation_token_group<E: Env>() {
     let env = E::new();
     let watcher = Watcher::start(true, None);
-    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray");
+    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray", (), token_menu);
     let handle = env
         .spawn_tray(tray, SpawnOptions::default())
         .expect("tray should start");
@@ -54,7 +69,7 @@ pub fn xdg_activation_token_group<E: Env>() {
 pub fn xdg_activation_token_timeout<E: Env>() {
     let env = E::new();
     let watcher = Watcher::start(true, None);
-    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray");
+    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray", (), token_menu);
     let handle = env
         .spawn_tray(
             tray,

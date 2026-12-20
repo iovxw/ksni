@@ -7,7 +7,7 @@ use crate::support::fixtures::{snapshot_events, RegisterItemError, TestTray, Una
 pub fn registration<E: Env>() {
     let env = E::new();
     let watcher = Watcher::start(true, None);
-    let (tray, _) = TestTray::<false>::new("runtime-protocol-tray");
+    let (tray, _) = TestTray::<false>::new("runtime-protocol-tray", (), |_| Vec::new());
     let handle = env
         .spawn_tray(tray, SpawnOptions::default())
         .expect("tray should register with the mock watcher");
@@ -24,7 +24,7 @@ pub fn registration<E: Env>() {
 pub fn registration_with_unique_name<E: Env>() {
     let env = E::new();
     let watcher = Watcher::start(true, None);
-    let (tray, _) = TestTray::<false>::new("runtime-protocol-tray");
+    let (tray, _) = TestTray::<false>::new("runtime-protocol-tray", (), |_| Vec::new());
     let handle = env
         .spawn_tray(
             tray,
@@ -46,7 +46,7 @@ pub fn registration_with_unique_name<E: Env>() {
 
 pub fn registration_fails_without_watcher<E: Env>() {
     let env = E::new();
-    let (tray, _) = TestTray::<false>::new("runtime-protocol-tray");
+    let (tray, _) = TestTray::<false>::new("runtime-protocol-tray", (), |_| Vec::new());
     let err = match env.spawn_tray(tray, SpawnOptions::default()) {
         Ok(_) => panic!("missing watchers must fail without assume_sni_available"),
         Err(err) => err,
@@ -56,7 +56,7 @@ pub fn registration_fails_without_watcher<E: Env>() {
 
 pub fn registration_assume_sni_available<E: Env>() {
     let env = E::new();
-    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray");
+    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray", (), |_| Vec::new());
     let handle = env
         .spawn_tray(
             tray,
@@ -81,7 +81,7 @@ pub fn registration_assume_sni_available<E: Env>() {
 pub fn registration_no_host<E: Env>() {
     let env = E::new();
     let watcher = Watcher::start(false, None);
-    let (tray, _) = TestTray::<false>::new("runtime-protocol-tray");
+    let (tray, _) = TestTray::<false>::new("runtime-protocol-tray", (), |_| Vec::new());
     let err = match env.spawn_tray(tray, SpawnOptions::default()) {
         Ok(_) => panic!("watchers without hosts should report NoHost"),
         Err(err) => err,
@@ -93,7 +93,7 @@ pub fn registration_no_host<E: Env>() {
 pub fn registration_no_host_assume_sni_available<E: Env>() {
     let env = E::new();
     let watcher = Watcher::start(false, None);
-    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray");
+    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray", (), |_| Vec::new());
     let handle = env
         .spawn_tray(
             tray,
@@ -155,7 +155,7 @@ pub fn registration_no_host_assume_sni_available<E: Env>() {
 pub fn registration_no_host_assume_sni_available_stops<E: Env>() {
     let env = E::new();
     let watcher = Watcher::start(false, None);
-    let (mut tray, events) = TestTray::<false>::new("runtime-protocol-tray");
+    let (mut tray, events) = TestTray::<false>::new("runtime-protocol-tray", (), |_| Vec::new());
     tray.continue_on_unavailable = false;
     let handle = env
         .spawn_tray(
@@ -179,7 +179,7 @@ pub fn registration_no_host_assume_sni_available_stops<E: Env>() {
 
 pub fn registration_assume_sni_available_waits_for_host<E: Env>() {
     let env = E::new();
-    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray");
+    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray", (), |_| Vec::new());
     let handle = env
         .spawn_tray(
             tray,
@@ -228,7 +228,7 @@ pub fn registration_fails_on_watcher_error<E: Env>() {
         true,
         Some(RegisterItemError::InvalidArgs("mock rejection".into())),
     );
-    let (tray, _) = TestTray::<false>::new("runtime-protocol-tray");
+    let (tray, _) = TestTray::<false>::new("runtime-protocol-tray", (), |_| Vec::new());
     let err = match env.spawn_tray(tray, SpawnOptions::default()) {
         Ok(_) => panic!("watcher registration failures should surface as watcher errors"),
         Err(err) => err,
@@ -244,7 +244,7 @@ pub fn registration_fails_on_watcher_error<E: Env>() {
 pub fn watcher_lifecycle<E: Env>() {
     let env = E::new();
     let watcher = Watcher::start(true, None);
-    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray");
+    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray", (), |_| Vec::new());
     let handle = env
         .spawn_tray(tray, SpawnOptions::default())
         .expect("tray should start");

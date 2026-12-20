@@ -2,9 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use ksni::menu::{
-    CheckmarkItem, Disposition, RadioGroup, RadioItem, StandardItem, Submenu, TextDirection,
-};
+use ksni::menu::TextDirection;
 use ksni::{Category, Icon, MenuItem, Status, ToolTip};
 
 #[derive(Clone, Debug)]
@@ -95,7 +93,14 @@ pub fn snapshot_events(probe: &CallbackProbe) -> CallbackLog {
     probe.lock().unwrap().clone()
 }
 
-pub struct TestTray<const MENU_ON_ACTIVATE: bool> {
+type MenuFn<const MENU_ON_ACTIVATE: bool, S> = Box<
+    dyn Fn(&TestTray<MENU_ON_ACTIVATE, S>) -> Vec<MenuItem<TestTray<MENU_ON_ACTIVATE, S>>> + Send,
+>;
+
+type AboutToShowFn<const MENU_ON_ACTIVATE: bool, S> =
+    Box<dyn Fn(&mut TestTray<MENU_ON_ACTIVATE, S>) + Send>;
+
+pub struct TestTray<const MENU_ON_ACTIVATE: bool, S = ()> {
     pub id: String,
     pub category: Category,
     pub title: String,
@@ -121,28 +126,19 @@ pub struct TestTray<const MENU_ON_ACTIVATE: bool> {
     pub x_ayatana_label_guide: String,
     #[cfg(feature = "ayatana")]
     pub x_ayatana_ordering_index: u32,
-    pub standard_label: String,
-    pub standard_enabled: bool,
-    pub standard_visible: bool,
-    pub standard_icon_name: String,
-    pub standard_icon_data: Vec<u8>,
-    pub standard_shortcut: Vec<Vec<String>>,
-    pub standard_disposition: Disposition,
-    pub checkmark_label: String,
-    pub checkmark_checked: bool,
-    pub submenu_label: String,
-    pub submenu_child_label: String,
-    pub extra_submenu_child: bool,
-    pub radio_selected: usize,
-    pub include_extra_item: bool,
-    pub include_separator: bool,
-    pub menu_about_to_show_extra: bool,
     pub continue_on_unavailable: bool,
     pub events: CallbackProbe,
+    pub state: S,
+    menu: MenuFn<MENU_ON_ACTIVATE, S>,
+    menu_about_to_show: Option<AboutToShowFn<MENU_ON_ACTIVATE, S>>,
 }
 
-impl<const MENU_ON_ACTIVATE: bool> TestTray<MENU_ON_ACTIVATE> {
-    pub fn new(id: &str) -> (Self, CallbackProbe) {
+impl<const MENU_ON_ACTIVATE: bool, S: Send + 'static> TestTray<MENU_ON_ACTIVATE, S> {
+    pub fn new(
+        id: &str,
+        state: S,
+        menu: impl Fn(&Self) -> Vec<MenuItem<Self>> + Send + 'static,
+    ) -> (Self, CallbackProbe) {
         let events = Arc::new(Mutex::new(CallbackLog::default()));
         (
             Self {
@@ -176,31 +172,23 @@ impl<const MENU_ON_ACTIVATE: bool> TestTray<MENU_ON_ACTIVATE> {
                 x_ayatana_label_guide: String::new(),
                 #[cfg(feature = "ayatana")]
                 x_ayatana_ordering_index: 0,
-                standard_label: "Open".into(),
-                standard_enabled: true,
-                standard_visible: true,
-                standard_icon_name: "open-icon".into(),
-                standard_icon_data: vec![1, 2, 3, 4],
-                standard_shortcut: vec![vec!["Control".into(), "O".into()]],
-                standard_disposition: Disposition::Informative,
-                checkmark_label: "Pinned".into(),
-                checkmark_checked: true,
-                submenu_label: "More".into(),
-                submenu_child_label: "Nested".into(),
-                extra_submenu_child: false,
-                radio_selected: 1,
-                include_extra_item: false,
-                include_separator: false,
-                menu_about_to_show_extra: false,
                 continue_on_unavailable: true,
                 events: events.clone(),
+                state,
+                menu: Box::new(menu),
+                menu_about_to_show: None,
             },
             events,
         )
     }
+
+    pub fn with_menu_about_to_show(mut self, hook: impl Fn(&mut Self) + Send + 'static) -> Self {
+        self.menu_about_to_show = Some(Box::new(hook));
+        self
+    }
 }
 
-impl<const MENU_ON_ACTIVATE: bool> ksni::Tray for TestTray<MENU_ON_ACTIVATE> {
+impl<const MENU_ON_ACTIVATE: bool, S: Send + 'static> ksni::Tray for TestTray<MENU_ON_ACTIVATE, S> {
     const MENU_ON_ACTIVATE: bool = MENU_ON_ACTIVATE;
 
     fn id(&self) -> String {
@@ -307,137 +295,13 @@ impl<const MENU_ON_ACTIVATE: bool> ksni::Tray for TestTray<MENU_ON_ACTIVATE> {
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        let mut items = vec![
-            StandardItem {
-                label: self.standard_label.clone(),
-                // Empty sends no `accessible-desc`: the protocol tests' property
-                // lists stay exactly as they were.
-                accessible_desc: String::new(),
-                enabled: self.standard_enabled,
-                visible: self.standard_visible,
-                icon_name: self.standard_icon_name.clone(),
-                icon_data: self.standard_icon_data.clone(),
-                shortcut: self.standard_shortcut.clone(),
-                disposition: self.standard_disposition,
-                activate: Box::new(|tray: &mut Self, token| {
-                    let mut events = tray.events.lock().unwrap();
-                    events.menu_clicks.push("standard".into());
-                    events.menu_click_tokens.push(token);
-                }),
-            }
-            .into(),
-            CheckmarkItem {
-                label: self.checkmark_label.clone(),
-                checked: self.checkmark_checked,
-                activate: Box::new(|tray: &mut Self, _token| {
-                    tray.checkmark_checked = !tray.checkmark_checked;
-                    tray.events
-                        .lock()
-                        .unwrap()
-                        .menu_clicks
-                        .push("checkmark".into());
-                }),
-                ..Default::default()
-            }
-            .into(),
-            Submenu {
-                label: self.submenu_label.clone(),
-                open: Box::new(|tray: &mut Self| {
-                    tray.events
-                        .lock()
-                        .unwrap()
-                        .menu_opens
-                        .push("submenu".into());
-                }),
-                close: Box::new(|tray: &mut Self| {
-                    tray.events
-                        .lock()
-                        .unwrap()
-                        .menu_closes
-                        .push("submenu".into());
-                }),
-                submenu: {
-                    let mut children = vec![StandardItem {
-                        label: self.submenu_child_label.clone(),
-                        activate: Box::new(|tray: &mut Self, _token| {
-                            tray.events
-                                .lock()
-                                .unwrap()
-                                .menu_clicks
-                                .push("submenu-child".into());
-                        }),
-                        ..Default::default()
-                    }
-                    .into()];
-                    if self.extra_submenu_child {
-                        children.push(
-                            StandardItem {
-                                label: "Nested extra".into(),
-                                activate: Box::new(|tray: &mut Self, _token| {
-                                    tray.events
-                                        .lock()
-                                        .unwrap()
-                                        .menu_clicks
-                                        .push("submenu-extra".into());
-                                }),
-                                ..Default::default()
-                            }
-                            .into(),
-                        );
-                    }
-                    children
-                },
-                ..Default::default()
-            }
-            .into(),
-            RadioGroup {
-                selected: self.radio_selected,
-                select: Box::new(|tray: &mut Self, index, _token| {
-                    tray.radio_selected = index;
-                    tray.events
-                        .lock()
-                        .unwrap()
-                        .menu_clicks
-                        .push(format!("radio:{index}"));
-                }),
-                options: vec![
-                    RadioItem {
-                        label: "Mode A".into(),
-                        ..Default::default()
-                    },
-                    RadioItem {
-                        label: "Mode B".into(),
-                        disposition: Disposition::Warning,
-                        ..Default::default()
-                    },
-                ],
-            }
-            .into(),
-        ];
-
-        if self.include_extra_item {
-            items.push(
-                StandardItem {
-                    label: "Extra".into(),
-                    activate: Box::new(|tray: &mut Self, _token| {
-                        tray.events.lock().unwrap().menu_clicks.push("extra".into());
-                    }),
-                    ..Default::default()
-                }
-                .into(),
-            );
-        }
-
-        if self.include_separator {
-            items.push(MenuItem::Separator);
-        }
-
-        items
+        (self.menu)(self)
     }
 
     fn menu_about_to_show(&mut self) {
-        if self.menu_about_to_show_extra {
-            self.include_extra_item = !self.include_extra_item;
+        if let Some(hook) = self.menu_about_to_show.take() {
+            hook(self);
+            self.menu_about_to_show = Some(hook);
         }
     }
 

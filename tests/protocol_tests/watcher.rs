@@ -163,15 +163,14 @@ pub fn watcher_restart_checks_host_registration<E: Env>() {
         "NoHost tray_unavailable callback for the restarted watcher without a host",
     );
 
-    // Property-only updates cover watchers that do not emit host signals.
-    watcher.set_host_registered_property_only(true);
+    watcher.set_host_registered(true);
     wait_until(
         DEFAULT_TIMEOUT,
         || snapshot_events(&events).available_count == 1,
         "tray_available after host registers with the restarted watcher",
     );
 
-    watcher.set_host_registered_property_only(false);
+    watcher.set_host_registered(false);
     wait_until(
         DEFAULT_TIMEOUT,
         || {

@@ -5,7 +5,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use futures_util::{future::Either, StreamExt};
+use futures_util::{future::Either, FutureExt, StreamExt};
 use pastey::paste;
 use rustc_hash::FxHashMap;
 use zbus::fdo::DBusProxy;
@@ -43,6 +43,20 @@ async fn query_host(watcher: &StatusNotifierWatcherProxy<'_>) -> Result<bool, Er
         .is_status_notifier_host_registered()
         .await
         .map_err(Error::Dbus)
+}
+
+#[derive(Clone, Copy)]
+enum HostSignal {
+    Registered,
+    Unregistered,
+}
+
+fn parse_host_signal(msg: &zbus::Message) -> Option<HostSignal> {
+    match msg.header().member()?.as_str() {
+        "StatusNotifierHostRegistered" => Some(HostSignal::Registered),
+        "StatusNotifierHostUnregistered" => Some(HostSignal::Unregistered),
+        _ => None,
+    }
 }
 
 pub(crate) async fn run<T: Tray>(
@@ -101,12 +115,9 @@ pub(crate) async fn run<T: Tray>(
         .receive_name_owner_changed_with_args(&[(0, "org.kde.StatusNotifierWatcher")])
         .await
         .map_err(|e| Error::Dbus(e))?;
-    let mut host_registered_signal = snw_object
-        .receive_status_notifier_host_registered()
-        .await
-        .map_err(|e| Error::Dbus(e))?;
-    let mut host_unregistered_signal = snw_object
-        .receive_status_notifier_host_unregistered()
+    let mut snw_signals = snw_object
+        .inner()
+        .receive_all_signals()
         .await
         .map_err(|e| Error::Dbus(e))?;
     let mut watcher_exists = true;
@@ -202,19 +213,34 @@ pub(crate) async fn run<T: Tray>(
                         }
                     }
                 }
-                Some(_) = host_registered_signal.next() => {
-                    if watcher_exists && !host_exists {
-                        host_exists = true;
-                        state.lock().await.tray.tray_available();
-                    }
-                }
-                Some(_) = host_unregistered_signal.next() => {
-                    if watcher_exists && host_exists {
-                        host_exists = false;
-                        if !state.lock().await.tray.tray_unavailable(Error::NoHost) {
-                            let _ = conn.close().await;
-                            break;
+                Some(msg) = snw_signals.next() => {
+                    // Host signals share one ordered stream. Drain all currently
+                    // pending signals and apply only the latest host state, so a
+                    // queued unregister+register pair does not leave a stale state.
+                    let mut latest = parse_host_signal(&msg);
+                    while let Some(Some(msg)) = snw_signals.next().now_or_never() {
+                        if let Some(signal) = parse_host_signal(&msg) {
+                            latest = Some(signal);
                         }
+                    }
+
+                    match latest {
+                        Some(HostSignal::Registered) => {
+                            if watcher_exists && !host_exists {
+                                host_exists = true;
+                                state.lock().await.tray.tray_available();
+                            }
+                        }
+                        Some(HostSignal::Unregistered) => {
+                            if watcher_exists && host_exists {
+                                host_exists = false;
+                                if !state.lock().await.tray.tray_unavailable(Error::NoHost) {
+                                    let _ = conn.close().await;
+                                    break;
+                                }
+                            }
+                        }
+                        None => {}
                     }
                 }
                 Some(msg) = handle_rx.recv() => {

@@ -10,33 +10,12 @@ use crate::support::dbus::{
     MENU_PATH,
 };
 use crate::support::env::{wait_for_item_registration, Env, SpawnOptions, Watcher};
-use crate::support::fixtures::{snapshot_events, CallbackProbe, TestTray};
+use crate::support::fixtures::{snapshot_events, TestTray};
 
-struct MenuState {
-    standard_label: String,
-    checkmark_checked: bool,
-    extra_submenu_child: bool,
-    radio_selected: usize,
-    include_extra_item: bool,
-}
-
-impl Default for MenuState {
-    fn default() -> Self {
-        Self {
-            standard_label: "Open".into(),
-            checkmark_checked: true,
-            extra_submenu_child: false,
-            radio_selected: 1,
-            include_extra_item: false,
-        }
-    }
-}
-
-fn menu(tray: &TestTray<false, MenuState>) -> Vec<MenuItem<TestTray<false, MenuState>>> {
-    let state = &tray.state;
-    let mut items = vec![
+fn layout_menu(_tray: &TestTray<false>) -> Vec<MenuItem<TestTray<false>>> {
+    vec![
         StandardItem {
-            label: state.standard_label.clone(),
+            label: "Open".into(),
             // Empty sends no `accessible-desc`: the protocol tests' property
             // lists stay exactly as they were.
             accessible_desc: String::new(),
@@ -46,87 +25,27 @@ fn menu(tray: &TestTray<false, MenuState>) -> Vec<MenuItem<TestTray<false, MenuS
             icon_data: vec![1, 2, 3, 4],
             shortcut: vec![vec!["Control".into(), "O".into()]],
             disposition: Disposition::Informative,
-            activate: Box::new(|tray: &mut TestTray<false, MenuState>, token| {
-                let mut events = tray.events.lock().unwrap();
-                events.menu_clicks.push("standard".into());
-                events.menu_click_tokens.push(token);
-            }),
+            ..Default::default()
         }
         .into(),
         CheckmarkItem {
             label: "Pinned".into(),
-            checked: state.checkmark_checked,
-            activate: Box::new(|tray: &mut TestTray<false, MenuState>, _token| {
-                tray.state.checkmark_checked = !tray.state.checkmark_checked;
-                tray.events
-                    .lock()
-                    .unwrap()
-                    .menu_clicks
-                    .push("checkmark".into());
-            }),
+            checked: true,
             ..Default::default()
         }
         .into(),
         Submenu {
             label: "More".into(),
-            open: Box::new(|tray: &mut TestTray<false, MenuState>| {
-                tray.events
-                    .lock()
-                    .unwrap()
-                    .menu_opens
-                    .push("submenu".into());
-            }),
-            close: Box::new(|tray: &mut TestTray<false, MenuState>| {
-                tray.events
-                    .lock()
-                    .unwrap()
-                    .menu_closes
-                    .push("submenu".into());
-            }),
-            submenu: {
-                let mut children = vec![StandardItem {
-                    label: "Nested".into(),
-                    activate: Box::new(|tray: &mut TestTray<false, MenuState>, _token| {
-                        tray.events
-                            .lock()
-                            .unwrap()
-                            .menu_clicks
-                            .push("submenu-child".into());
-                    }),
-                    ..Default::default()
-                }
-                .into()];
-                if state.extra_submenu_child {
-                    children.push(
-                        StandardItem {
-                            label: "Nested extra".into(),
-                            activate: Box::new(|tray: &mut TestTray<false, MenuState>, _token| {
-                                tray.events
-                                    .lock()
-                                    .unwrap()
-                                    .menu_clicks
-                                    .push("submenu-extra".into());
-                            }),
-                            ..Default::default()
-                        }
-                        .into(),
-                    );
-                }
-                children
-            },
+            submenu: vec![StandardItem {
+                label: "Nested".into(),
+                ..Default::default()
+            }
+            .into()],
             ..Default::default()
         }
         .into(),
         RadioGroup {
-            selected: state.radio_selected,
-            select: Box::new(|tray: &mut TestTray<false, MenuState>, index, _token| {
-                tray.state.radio_selected = index;
-                tray.events
-                    .lock()
-                    .unwrap()
-                    .menu_clicks
-                    .push(format!("radio:{index}"));
-            }),
+            selected: 1,
             options: vec![
                 RadioItem {
                     label: "Mode A".into(),
@@ -138,24 +57,110 @@ fn menu(tray: &TestTray<false, MenuState>) -> Vec<MenuItem<TestTray<false, MenuS
                     ..Default::default()
                 },
             ],
+            ..Default::default()
         }
         .into(),
-    ];
+    ]
+}
 
-    if state.include_extra_item {
+struct ItemUpdateState {
+    label: String,
+    checked: bool,
+}
+
+impl Default for ItemUpdateState {
+    fn default() -> Self {
+        Self {
+            label: "Open".into(),
+            checked: true,
+        }
+    }
+}
+
+fn item_update_menu(
+    tray: &TestTray<false, ItemUpdateState>,
+) -> Vec<MenuItem<TestTray<false, ItemUpdateState>>> {
+    vec![
+        StandardItem {
+            label: tray.state.label.clone(),
+            accessible_desc: String::new(),
+            ..Default::default()
+        }
+        .into(),
+        CheckmarkItem {
+            label: "Pinned".into(),
+            checked: tray.state.checked,
+            ..Default::default()
+        }
+        .into(),
+    ]
+}
+
+fn root_layout_update_menu(tray: &TestTray<false, bool>) -> Vec<MenuItem<TestTray<false, bool>>> {
+    let mut items = vec![StandardItem {
+        label: "Open".into(),
+        ..Default::default()
+    }
+    .into()];
+    if tray.state {
         items.push(
             StandardItem {
                 label: "Extra".into(),
-                activate: Box::new(|tray: &mut TestTray<false, MenuState>, _token| {
-                    tray.events.lock().unwrap().menu_clicks.push("extra".into());
-                }),
                 ..Default::default()
             }
             .into(),
         );
     }
-
     items
+}
+
+fn submenu_layout_update_menu(
+    tray: &TestTray<false, bool>,
+) -> Vec<MenuItem<TestTray<false, bool>>> {
+    let mut children = vec![StandardItem {
+        label: "Nested".into(),
+        ..Default::default()
+    }
+    .into()];
+    if tray.state {
+        children.push(
+            StandardItem {
+                label: "Nested extra".into(),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    vec![
+        StandardItem {
+            label: "Open".into(),
+            ..Default::default()
+        }
+        .into(),
+        Submenu {
+            label: "More".into(),
+            submenu: children,
+            ..Default::default()
+        }
+        .into(),
+    ]
+}
+
+fn checkmark_click_menu(tray: &TestTray<false, bool>) -> Vec<MenuItem<TestTray<false, bool>>> {
+    vec![CheckmarkItem {
+        label: "Pinned".into(),
+        checked: tray.state,
+        activate: Box::new(|tray: &mut TestTray<false, bool>, _token| {
+            tray.state = !tray.state;
+            tray.events
+                .lock()
+                .unwrap()
+                .menu_clicks
+                .push("checkmark".into());
+        }),
+        ..Default::default()
+    }
+    .into()]
 }
 
 fn about_to_show_menu(tray: &TestTray<false, bool>) -> Vec<MenuItem<TestTray<false, bool>>> {
@@ -176,31 +181,60 @@ fn about_to_show_menu(tray: &TestTray<false, bool>) -> Vec<MenuItem<TestTray<fal
     items
 }
 
-pub fn dbusmenu<E: Env>() {
+fn open_item_menu(_tray: &TestTray<false>) -> Vec<MenuItem<TestTray<false>>> {
+    vec![StandardItem {
+        label: "Open".into(),
+        activate: Box::new(|tray: &mut TestTray<false>, _token| {
+            tray.events
+                .lock()
+                .unwrap()
+                .menu_clicks
+                .push("standard".into());
+        }),
+        ..Default::default()
+    }
+    .into()]
+}
+
+pub fn dbusmenu_layout<E: Env>() {
     let env = E::new();
     let watcher = Watcher::start(true, None);
-    let (tray, events) =
-        TestTray::<false, MenuState>::new("runtime-protocol-tray", MenuState::default(), menu);
+    let (tray, _) = TestTray::<false>::new("runtime-protocol-tray", (), layout_menu);
     let handle = env
         .spawn_tray(tray, SpawnOptions::default())
         .expect("tray should start");
     let service_name = wait_for_item_registration(&watcher, DEFAULT_TIMEOUT);
     {
         let connection = session_connection();
-        dbusmenu_assertions(&connection, &service_name, &events);
+        dbusmenu_layout_assertions(&connection, &service_name);
     }
 
-    let items_properties_updated = {
-        spawn_signal_waiter(
-            &service_name,
-            MENU_PATH,
-            MENU_INTERFACE,
-            "ItemsPropertiesUpdated",
-        )
-    };
+    env.shutdown_tray(&handle);
+    watcher.close();
+}
+
+pub fn dbusmenu_item_updates<E: Env>() {
+    let env = E::new();
+    let watcher = Watcher::start(true, None);
+    let (tray, _) = TestTray::<false, ItemUpdateState>::new(
+        "runtime-protocol-tray",
+        ItemUpdateState::default(),
+        item_update_menu,
+    );
+    let handle = env
+        .spawn_tray(tray, SpawnOptions::default())
+        .expect("tray should start");
+    let service_name = wait_for_item_registration(&watcher, DEFAULT_TIMEOUT);
+
+    let items_properties_updated = spawn_signal_waiter(
+        &service_name,
+        MENU_PATH,
+        MENU_INTERFACE,
+        "ItemsPropertiesUpdated",
+    );
     env.update_tray(&handle, |tray| {
-        tray.state.standard_label = "Open updated".into();
-        tray.state.checkmark_checked = false;
+        tray.state.label = "Open updated".into();
+        tray.state.checked = false;
     })
     .expect("tray should still be alive for updates");
     {
@@ -219,37 +253,72 @@ pub fn dbusmenu<E: Env>() {
         );
     };
 
+    env.shutdown_tray(&handle);
+    watcher.close();
+}
+
+pub fn dbusmenu_root_layout_update<E: Env>() {
+    let env = E::new();
+    let watcher = Watcher::start(true, None);
+    let (tray, _) =
+        TestTray::<false, bool>::new("runtime-protocol-tray", false, root_layout_update_menu);
+    let handle = env
+        .spawn_tray(tray, SpawnOptions::default())
+        .expect("tray should start");
+    let service_name = wait_for_item_registration(&watcher, DEFAULT_TIMEOUT);
+
     let layout_updated =
         { spawn_signal_waiter(&service_name, MENU_PATH, MENU_INTERFACE, "LayoutUpdated") };
     env.update_tray(&handle, |tray| {
-        tray.state.include_extra_item = true;
+        tray.state = true;
     })
     .expect("tray should still be alive for layout updates");
-    let (revision, root_children_before, submenu_id) = {
+    {
         let (revision, parent): (u32, i32) = message_body(layout_updated.wait(DEFAULT_TIMEOUT));
         assert_eq!(parent, 0);
         assert!(revision > 0);
 
         let connection = session_connection();
         let proxy = menu_proxy(&connection, &service_name);
-        let (_, layout_all): (u32, LayoutTuple) = proxy
+        let (_, layout): (u32, LayoutTuple) = proxy
             .call("GetLayout", &(0_i32, -1_i32, Vec::<String>::new()))
             .unwrap();
-        let layout_all = decode_layout(layout_all);
-        assert!(find_layout_by_label(&layout_all, "Extra").is_some());
+        let layout = decode_layout(layout);
+        assert!(find_layout_by_label(&layout, "Extra").is_some());
+    };
 
-        let submenu_id = find_layout_by_label(&layout_all, "More")
+    env.shutdown_tray(&handle);
+    watcher.close();
+}
+
+pub fn dbusmenu_submenu_layout_update<E: Env>() {
+    let env = E::new();
+    let watcher = Watcher::start(true, None);
+    let (tray, _) =
+        TestTray::<false, bool>::new("runtime-protocol-tray", false, submenu_layout_update_menu);
+    let handle = env
+        .spawn_tray(tray, SpawnOptions::default())
+        .expect("tray should start");
+    let service_name = wait_for_item_registration(&watcher, DEFAULT_TIMEOUT);
+
+    let (revision, root_children_before, submenu_id) = {
+        let connection = session_connection();
+        let proxy = menu_proxy(&connection, &service_name);
+        let (revision, layout): (u32, LayoutTuple) = proxy
+            .call("GetLayout", &(0_i32, -1_i32, Vec::<String>::new()))
+            .unwrap();
+        let layout = decode_layout(layout);
+        let submenu_id = find_layout_by_label(&layout, "More")
             .expect("submenu should exist")
             .id;
-        let root_children_before: Vec<i32> =
-            layout_all.children.iter().map(|child| child.id).collect();
+        let root_children_before: Vec<i32> = layout.children.iter().map(|child| child.id).collect();
         (revision, root_children_before, submenu_id)
     };
 
     let layout_updated =
         { spawn_signal_waiter(&service_name, MENU_PATH, MENU_INTERFACE, "LayoutUpdated") };
     env.update_tray(&handle, |tray| {
-        tray.state.extra_submenu_child = true;
+        tray.state = true;
     })
     .expect("tray should still be alive for submenu layout updates");
     {
@@ -282,6 +351,247 @@ pub fn dbusmenu<E: Env>() {
             root_children_before, root_children_after,
             "root-level item ids must stay stable"
         );
+    };
+
+    env.shutdown_tray(&handle);
+    watcher.close();
+}
+
+pub fn dbusmenu_checkmark_click<E: Env>() {
+    let env = E::new();
+    let watcher = Watcher::start(true, None);
+    let (tray, events) =
+        TestTray::<false, bool>::new("runtime-protocol-tray", true, checkmark_click_menu);
+    let handle = env
+        .spawn_tray(tray, SpawnOptions::default())
+        .expect("tray should start");
+    let service_name = wait_for_item_registration(&watcher, DEFAULT_TIMEOUT);
+
+    {
+        let connection = session_connection();
+        let proxy = menu_proxy(&connection, &service_name);
+        let (_, layout): (u32, LayoutTuple) = proxy
+            .call("GetLayout", &(0_i32, -1_i32, Vec::<String>::new()))
+            .unwrap();
+        let layout = decode_layout(layout);
+        let checkmark =
+            find_layout_by_label(&layout, "Pinned").expect("checkmark item should exist");
+
+        proxy
+            .call::<_, _, ()>(
+                "Event",
+                &(
+                    checkmark.id,
+                    "clicked".to_string(),
+                    OwnedVariant::from(0_u8),
+                    0_u32,
+                ),
+            )
+            .unwrap();
+        wait_until(
+            DEFAULT_TIMEOUT,
+            || {
+                snapshot_events(&events)
+                    .menu_clicks
+                    .iter()
+                    .any(|entry| entry == "checkmark")
+            },
+            "checkmark click",
+        );
+        let toggle_state: OwnedVariant = proxy
+            .call("GetProperty", &(checkmark.id, "toggle-state".to_string()))
+            .unwrap();
+        let toggle_state: i32 = toggle_state.try_into().unwrap();
+        assert_eq!(toggle_state, 0);
+    };
+
+    env.shutdown_tray(&handle);
+    watcher.close();
+}
+
+pub fn dbusmenu_events<E: Env>() {
+    let env = E::new();
+    let watcher = Watcher::start(true, None);
+    let (tray, events) = TestTray::<false>::new("runtime-protocol-tray", (), open_item_menu);
+    let handle = env
+        .spawn_tray(tray, SpawnOptions::default())
+        .expect("tray should start");
+    let service_name = wait_for_item_registration(&watcher, DEFAULT_TIMEOUT);
+
+    {
+        let connection = session_connection();
+        let proxy = menu_proxy(&connection, &service_name);
+        let (_, layout): (u32, LayoutTuple) = proxy
+            .call("GetLayout", &(0_i32, -1_i32, Vec::<String>::new()))
+            .unwrap();
+        let layout = decode_layout(layout);
+        let standard = find_layout_by_label(&layout, "Open").expect("standard item should exist");
+
+        assert!(format!(
+            "{:?}",
+            proxy
+                .call::<_, _, ()>(
+                    "Event",
+                    &(
+                        0_i32,
+                        "clicked".to_string(),
+                        OwnedVariant::from(0_u8),
+                        0_u32
+                    )
+                )
+                .expect_err("root menu clicks must fail")
+        )
+        .contains("InvalidArgs"));
+        assert!(format!(
+            "{:?}",
+            proxy
+                .call::<_, _, ()>(
+                    "Event",
+                    &(
+                        999_i32,
+                        "clicked".to_string(),
+                        OwnedVariant::from(0_u8),
+                        0_u32
+                    )
+                )
+                .expect_err("invalid menu ids must fail")
+        )
+        .contains("InvalidArgs"));
+
+        let before_hover = snapshot_events(&events).menu_clicks.len();
+        for event_name in ["hovered", "opened", "closed", "x-test-custom"] {
+            proxy
+                .call::<_, _, ()>(
+                    "Event",
+                    &(
+                        standard.id,
+                        event_name.to_string(),
+                        OwnedVariant::from(0_u8),
+                        0_u32,
+                    ),
+                )
+                .unwrap();
+        }
+        assert_eq!(snapshot_events(&events).menu_clicks.len(), before_hover);
+
+        assert!(format!(
+            "{:?}",
+            proxy
+                .call::<_, _, Vec<i32>>(
+                    "EventGroup",
+                    &(Vec::<(i32, String, OwnedVariant, u32)>::new(),)
+                )
+                .expect_err("empty EventGroup calls must fail")
+        )
+        .contains("InvalidArgs"));
+
+        let not_found: Vec<i32> = proxy
+            .call(
+                "EventGroup",
+                &(vec![
+                    (
+                        999_i32,
+                        "clicked".to_string(),
+                        OwnedVariant::from(0_u8),
+                        0_u32,
+                    ),
+                    (
+                        standard.id,
+                        "clicked".to_string(),
+                        OwnedVariant::from(0_u8),
+                        0_u32,
+                    ),
+                ],),
+            )
+            .unwrap();
+        assert_eq!(not_found, vec![999]);
+        wait_until(
+            DEFAULT_TIMEOUT,
+            || {
+                snapshot_events(&events)
+                    .menu_clicks
+                    .iter()
+                    .any(|entry| entry == "standard")
+            },
+            "valid click in mixed EventGroup",
+        );
+        assert_eq!(
+            snapshot_events(&events).menu_clicks,
+            vec!["standard".to_string()]
+        );
+        assert!(format!(
+            "{:?}",
+            proxy
+                .call::<_, _, Vec<i32>>(
+                    "EventGroup",
+                    &(vec![(
+                        999_i32,
+                        "clicked".to_string(),
+                        OwnedVariant::from(0_u8),
+                        0_u32
+                    )],),
+                )
+                .expect_err("all-invalid EventGroup calls must fail")
+        )
+        .contains("InvalidArgs"));
+    };
+
+    env.shutdown_tray(&handle);
+    watcher.close();
+}
+
+pub fn dbusmenu_about_to_show<E: Env>() {
+    let env = E::new();
+    let watcher = Watcher::start(true, None);
+    let (tray, _) = TestTray::<false>::new("runtime-protocol-tray", (), open_item_menu);
+    let handle = env
+        .spawn_tray(tray, SpawnOptions::default())
+        .expect("tray should start");
+    let service_name = wait_for_item_registration(&watcher, DEFAULT_TIMEOUT);
+
+    {
+        let connection = session_connection();
+        let proxy = menu_proxy(&connection, &service_name);
+        let (_, layout): (u32, LayoutTuple) = proxy
+            .call("GetLayout", &(0_i32, -1_i32, Vec::<String>::new()))
+            .unwrap();
+        let layout = decode_layout(layout);
+        let standard = find_layout_by_label(&layout, "Open").expect("standard item should exist");
+
+        let about_to_show: bool = proxy.call("AboutToShow", &(standard.id,)).unwrap();
+        assert!(!about_to_show);
+        assert!(format!(
+            "{:?}",
+            proxy
+                .call::<_, _, bool>("AboutToShow", &(999_i32,))
+                .expect_err("invalid AboutToShow ids must fail")
+        )
+        .contains("InvalidArgs"));
+
+        let (updates_needed, id_errors): (Vec<i32>, Vec<i32>) = proxy
+            .call("AboutToShowGroup", &(vec![standard.id, 999_i32],))
+            .unwrap();
+        assert!(updates_needed.is_empty());
+        assert_eq!(id_errors, vec![999]);
+        assert!(format!(
+            "{:?}",
+            proxy
+                .call::<_, _, (Vec<i32>, Vec<i32>)>("AboutToShowGroup", &(vec![999_i32],))
+                .expect_err("all-invalid AboutToShowGroup ids must fail")
+        )
+        .contains("InvalidArgs"));
+
+        // Root AboutToShow returns false when the tray does not modify its menu
+        let about_to_show_root: bool = proxy.call("AboutToShow", &(0_i32,)).unwrap();
+        assert!(!about_to_show_root);
+
+        // AboutToShowGroup with root + invalid id: root returns Some(false) → unchanged,
+        // invalid returns None → error, so changed is empty and id_errors contains the bad id
+        let (updates_needed, id_errors): (Vec<i32>, Vec<i32>) = proxy
+            .call("AboutToShowGroup", &(vec![0_i32, 999_i32],))
+            .unwrap();
+        assert!(updates_needed.is_empty());
+        assert_eq!(id_errors, vec![999]);
     };
 
     env.shutdown_tray(&handle);
@@ -874,7 +1184,7 @@ pub fn clicked_not_implemented_counter<E: Env>() {
     watcher.close();
 }
 
-fn dbusmenu_assertions(connection: &Connection, service_name: &str, events: &CallbackProbe) {
+fn dbusmenu_layout_assertions(connection: &Connection, service_name: &str) {
     let proxy = menu_proxy(connection, service_name);
 
     let version: u32 = proxy.get_property("Version").unwrap();
@@ -1008,162 +1318,6 @@ fn dbusmenu_assertions(connection: &Connection, service_name: &str, events: &Cal
             .expect_err("invalid property names must fail")
     )
     .contains("InvalidArgs"));
-
-    proxy
-        .call::<_, _, ()>(
-            "Event",
-            &(
-                checkmark.id,
-                "clicked".to_string(),
-                OwnedVariant::from(0_u8),
-                0_u32,
-            ),
-        )
-        .unwrap();
-    wait_until(
-        DEFAULT_TIMEOUT,
-        || {
-            snapshot_events(events)
-                .menu_clicks
-                .iter()
-                .any(|entry| entry == "checkmark")
-        },
-        "checkmark click",
-    );
-    let toggle_state: OwnedVariant = proxy
-        .call("GetProperty", &(checkmark.id, "toggle-state".to_string()))
-        .unwrap();
-    let toggle_state: i32 = toggle_state.try_into().unwrap();
-    assert_eq!(toggle_state, 0);
-
-    assert!(format!(
-        "{:?}",
-        proxy
-            .call::<_, _, ()>(
-                "Event",
-                &(
-                    0_i32,
-                    "clicked".to_string(),
-                    OwnedVariant::from(0_u8),
-                    0_u32
-                )
-            )
-            .expect_err("root menu clicks must fail")
-    )
-    .contains("InvalidArgs"));
-    assert!(format!(
-        "{:?}",
-        proxy
-            .call::<_, _, ()>(
-                "Event",
-                &(
-                    999_i32,
-                    "clicked".to_string(),
-                    OwnedVariant::from(0_u8),
-                    0_u32
-                )
-            )
-            .expect_err("invalid menu ids must fail")
-    )
-    .contains("InvalidArgs"));
-
-    let before_hover = snapshot_events(events).menu_clicks.len();
-    for event_name in ["hovered", "opened", "closed", "x-test-custom"] {
-        proxy
-            .call::<_, _, ()>(
-                "Event",
-                &(
-                    standard.id,
-                    event_name.to_string(),
-                    OwnedVariant::from(0_u8),
-                    0_u32,
-                ),
-            )
-            .unwrap();
-    }
-    assert_eq!(snapshot_events(events).menu_clicks.len(), before_hover);
-
-    assert!(format!(
-        "{:?}",
-        proxy
-            .call::<_, _, Vec<i32>>(
-                "EventGroup",
-                &(Vec::<(i32, String, OwnedVariant, u32)>::new(),)
-            )
-            .expect_err("empty EventGroup calls must fail")
-    )
-    .contains("InvalidArgs"));
-
-    let not_found: Vec<i32> = proxy
-        .call(
-            "EventGroup",
-            &(vec![
-                (
-                    999_i32,
-                    "clicked".to_string(),
-                    OwnedVariant::from(0_u8),
-                    0_u32,
-                ),
-                (
-                    checkmark.id,
-                    "clicked".to_string(),
-                    OwnedVariant::from(0_u8),
-                    0_u32,
-                ),
-            ],),
-        )
-        .unwrap();
-    assert_eq!(not_found, vec![999]);
-    assert!(format!(
-        "{:?}",
-        proxy
-            .call::<_, _, Vec<i32>>(
-                "EventGroup",
-                &(vec![(
-                    999_i32,
-                    "clicked".to_string(),
-                    OwnedVariant::from(0_u8),
-                    0_u32
-                )],),
-            )
-            .expect_err("all-invalid EventGroup calls must fail")
-    )
-    .contains("InvalidArgs"));
-
-    let about_to_show: bool = proxy.call("AboutToShow", &(standard.id,)).unwrap();
-    assert!(!about_to_show);
-    assert!(format!(
-        "{:?}",
-        proxy
-            .call::<_, _, bool>("AboutToShow", &(999_i32,))
-            .expect_err("invalid AboutToShow ids must fail")
-    )
-    .contains("InvalidArgs"));
-
-    let (updates_needed, id_errors): (Vec<i32>, Vec<i32>) = proxy
-        .call("AboutToShowGroup", &(vec![standard.id, 999_i32],))
-        .unwrap();
-    assert!(updates_needed.is_empty());
-    assert_eq!(id_errors, vec![999]);
-    assert!(format!(
-        "{:?}",
-        proxy
-            .call::<_, _, (Vec<i32>, Vec<i32>)>("AboutToShowGroup", &(vec![999_i32],))
-            .expect_err("all-invalid AboutToShowGroup ids must fail")
-    )
-    .contains("InvalidArgs"));
-
-    // Root AboutToShow returns false when the tray does not modify its menu
-    let about_to_show_root: bool = proxy.call("AboutToShow", &(0_i32,)).unwrap();
-    assert!(!about_to_show_root);
-
-    // AboutToShowGroup with root + invalid id: root returns Some(false) → unchanged,
-    // invalid returns None → error, so changed is empty and id_errors contains the bad id
-    let (updates_needed, id_errors): (Vec<i32>, Vec<i32>) = proxy
-        .call("AboutToShowGroup", &(vec![0_i32, 999_i32],))
-        .unwrap();
-    assert!(updates_needed.is_empty());
-    assert_eq!(id_errors, vec![999]);
 }
 
 pub fn submenu_open_close_callbacks<E: Env>() {

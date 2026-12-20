@@ -491,8 +491,8 @@ pub enum Error {
     /// A host is the process that actually renders tray items, so the tray cannot be displayed
     /// until a host registers with the watcher.
     ///
-    /// In most implementations, both the Watcher and the Host are in the same process, so this 
-    /// error is quite rare. 
+    /// In most implementations, both the Watcher and the Host are in the same process, so this
+    /// error is quite rare.
     ///
     /// Starting the tray before the initialization of the desktop environment finished may
     /// cause this error. Try [`TrayMethods::assume_sni_available`].

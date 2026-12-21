@@ -56,15 +56,19 @@ macro_rules! select {
         $crate::select!(@impl [$else] $($branches)*)
     };
 
+    (@parse [$($branches:tt)*] $pat:pat = $exp:expr, if $guard:expr => $blk:block $($rest:tt)*) => {
+        $crate::select!(@parse [$($branches)* ($pat = $exp, if $guard => $blk)] $($rest)*)
+    };
+
     (@parse [$($branches:tt)*] $pat:pat = $exp:expr => $blk:block $($rest:tt)*) => {
-        $crate::select!(@parse [$($branches)* ($pat = $exp => $blk)] $($rest)*)
+        $crate::select!(@parse [$($branches)* ($pat = $exp, if true => $blk)] $($rest)*)
     };
 
     (@parse [$($branches:tt)*]) => {
         compile_error!("select! requires an `else => { ... }` branch");
     };
 
-    (@impl [$else:block] $(($pat:pat = $exp:expr => $blk:block))*) => {{
+    (@impl [$else:block] $(($pat:pat = $exp:expr, if $guard:expr => $blk:block))*) => {{
         // the &remaining crossed .await point
         // requires Send + Sync, just use atomic
         let remaining = ::std::sync::atomic::AtomicUsize::new(
@@ -73,7 +77,24 @@ macro_rules! select {
 
         futures_util::select! {
             $( value = futures_util::FutureExt::fuse(async {
-                let value = ($exp).await;
+                let guard = $guard;
+                let future = $exp;
+
+                if !guard {
+                    // The last branch to be disabled triggers the `else` handler.
+                    if remaining.fetch_sub(
+                        1,
+                        ::std::sync::atomic::Ordering::Relaxed,
+                    ) == 1 {
+                        return Err(());
+                    }
+
+                    // Keep this disabled branch from being selected while the
+                    // remaining branches wait.
+                    futures_util::future::pending::<()>().await;
+                }
+
+                let value = future.await;
 
                 #[allow(unused_variables)]
                 let matched = matches!(&value, $pat);
@@ -148,4 +169,114 @@ pub mod mpsc {
 
 pub mod oneshot {
     pub use futures_channel::oneshot::{channel, Receiver, Sender};
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    #[test]
+    fn select_guard_true() {
+        let result = futures_executor::block_on(async {
+            crate::select! {
+                value = future::ready(1u8), if true => {
+                    value
+                }
+                _ = future::pending::<()>() => {
+                    unreachable!()
+                }
+                else => {
+                    unreachable!()
+                }
+            }
+        });
+        assert_eq!(result, 1);
+    }
+
+    #[test]
+    fn select_guard_false_disables_branch() {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let branch_polls = polls.clone();
+        let result = futures_executor::block_on(async {
+            let disabled = Box::pin(async move {
+                branch_polls.fetch_add(1, Ordering::Relaxed);
+                1u8
+            });
+            crate::select! {
+                value = disabled, if false => {
+                    value
+                }
+                value = future::ready(2u8) => {
+                    value
+                }
+                else => {
+                    unreachable!()
+                }
+            }
+        });
+        assert_eq!(result, 2);
+        assert_eq!(polls.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn select_all_guards_false_uses_else() {
+        let result = futures_executor::block_on(async {
+            crate::select! {
+                _ = future::ready(1u8), if false => {
+                    1
+                }
+                _ = future::pending::<()>(), if false => {
+                    2
+                }
+                else => {
+                    3
+                }
+            }
+        });
+        assert_eq!(result, 3);
+    }
+
+    #[test]
+    fn select_guard_and_pattern_mismatch_use_else() {
+        let result = futures_executor::block_on(async {
+            crate::select! {
+                Some(_) = future::ready(None::<u8>), if true => {
+                    1
+                }
+                Some(_) = future::ready(Some(2u8)), if false => {
+                    2
+                }
+                _ = future::pending::<()>(), if false => {
+                    3
+                }
+                else => {
+                    4
+                }
+            }
+        });
+        assert_eq!(result, 4);
+    }
+
+    #[test]
+    fn select_guard_is_reevaluated() {
+        let seen = futures_executor::block_on(async {
+            let mut allow = false;
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                crate::select! {
+                    value = future::ready(1u8), if allow => {
+                        seen.push(value);
+                    }
+                    else => {
+                        seen.push(0);
+                    }
+                }
+                allow = true;
+            }
+            seen
+        });
+        assert_eq!(seen, vec![0, 1]);
+    }
 }

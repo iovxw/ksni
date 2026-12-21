@@ -94,6 +94,18 @@ task_local! {
     static IS_DEFAULT: Cell<TypeId>;
 }
 
+task_local! {
+    pub(crate) static IN_CALLBACK: bool;
+}
+
+pub(crate) fn assert_not_in_callback(what: &str) {
+    let in_callback = IN_CALLBACK.try_with(|v| *v).unwrap_or(false);
+    assert!(
+        !in_callback,
+        "{what} cannot be called in a Tray callback."
+    );
+}
+
 /// Marker types for each tray hook, used to tell their default implementations apart.
 pub(crate) mod tray_hook {
     pub struct Activate;
@@ -796,10 +808,17 @@ impl<T> Handle<T> {
     ///
     /// Returns the result of `f`, returns `None` if the tray service
     /// has been shutdown.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called in a Tray callback.
     pub async fn update<R, F: FnOnce(&mut T) -> R>(&self, f: F) -> Option<R> {
+        crate::assert_not_in_callback("Handle::update");
         if let Some(state) = self.state.upgrade() {
             // NOTE: free the lock before send any message
-            let r = f(&mut state.lock().await.tray);
+            let mut state = state.lock().await;
+            let r = crate::IN_CALLBACK.sync_scope(true, || f(&mut state.tray));
+            drop(state);
             let (tx, rx) = oneshot::channel();
             if self.sender.send(HandleRequest::Update(tx)).is_ok() {
                 let _ = rx.await;
@@ -828,6 +847,10 @@ impl<T> Handle<T> {
 /// Returned by [`Handle::shutdown`]
 ///
 /// Just `.await` if you want to wait the shutdown to complete
+///
+/// # Panics
+///
+/// Panics if awaited in a Tray callback.
 pub struct ShutdownAwaiter {
     rx: Option<oneshot::Receiver<()>>,
     done: bool,
@@ -854,6 +877,7 @@ impl std::future::Future for ShutdownAwaiter {
         self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Self::Output> {
+        crate::assert_not_in_callback("ShutdownAwaiter");
         let s = self.get_mut();
         if let Some(rx) = &mut s.rx {
             if std::pin::pin!(rx).poll(cx).is_ready() {
@@ -875,5 +899,62 @@ impl<T> Clone for Handle<T> {
             state: self.state.clone(),
             sender: self.sender.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn callback_marker_scope() {
+        assert!(!IN_CALLBACK.try_with(|v| *v).unwrap_or(false));
+        IN_CALLBACK.sync_scope(true, || {
+            assert!(IN_CALLBACK.try_with(|v| *v).unwrap_or(false));
+        });
+        assert!(!IN_CALLBACK.try_with(|v| *v).unwrap_or(false));
+    }
+
+    #[test]
+    fn update_panics_in_callback() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let handle: Handle<()> = Handle {
+            state: Weak::new(),
+            sender: tx,
+        };
+        let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            IN_CALLBACK.sync_scope(true, || {
+                futures_executor::block_on(handle.update(|_: &mut ()| ()));
+            });
+        }));
+        let err = err.unwrap_err();
+        let msg = err
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| err.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or_else(|| panic!("unexpected panic payload"));
+        assert!(msg.contains("Handle::update"));
+    }
+
+    #[test]
+    fn update_outside_callback_returns_none_when_closed() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let handle: Handle<()> = Handle {
+            state: Weak::new(),
+            sender: tx,
+        };
+        assert!(futures_executor::block_on(handle.update(|_: &mut ()| ())).is_none());
+    }
+
+    #[test]
+    fn shutdown_awaiter_panics_in_callback() {
+        let (_tx, rx) = oneshot::channel::<()>();
+        let mut awaiter = ShutdownAwaiter::new(rx);
+        let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            IN_CALLBACK.sync_scope(true, || {
+                let _ = futures_executor::block_on(&mut awaiter);
+            });
+        }));
+        assert!(err.is_err());
     }
 }

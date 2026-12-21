@@ -65,7 +65,6 @@ pub(crate) async fn run<T: Tray>(
         .build()
         .await
         .map_err(|e| Error::Dbus(e))?;
-    let Service { state, .. } = service;
 
     let name = if own_name {
         let name = format!(
@@ -121,7 +120,7 @@ pub(crate) async fn run<T: Tray>(
             if !query_host(&snw_object).await? {
                 if assume_sni_available {
                     host_exists = false;
-                    if !state.lock().await.tray.tray_unavailable(Error::NoHost) {
+                    if !service.tray_unavailable(Error::NoHost).await {
                         let _ = conn.close().await;
                         return Ok(Either::Left(std::future::ready(())));
                     }
@@ -133,7 +132,7 @@ pub(crate) async fn run<T: Tray>(
         Err(Error::NoWatcher) if assume_sni_available => {
             watcher_exists = false;
             host_exists = false;
-            if !state.lock().await.tray.tray_unavailable(Error::NoWatcher) {
+            if !service.tray_unavailable(Error::NoWatcher).await {
                 let _ = conn.close().await;
                 // The error was handled by tray_unavailable, just Ok()
                 return Ok(Either::Left(std::future::ready(())));
@@ -158,29 +157,19 @@ pub(crate) async fn run<T: Tray>(
                                         Ok(true) => {
                                             host_exists = true;
                                             if !was_available {
-                                                state.lock().await.tray.tray_available();
+                                                service.tray_available().await;
                                             }
                                         }
                                         Ok(false) => {
                                             host_exists = false;
-                                            if !state
-                                                .lock()
-                                                .await
-                                                .tray
-                                                .tray_unavailable(Error::NoHost)
-                                            {
+                                            if !service.tray_unavailable(Error::NoHost).await {
                                                 let _ = conn.close().await;
                                                 break;
                                             }
                                         }
                                         Err(reason) => {
                                             host_exists = false;
-                                            if !state
-                                                .lock()
-                                                .await
-                                                .tray
-                                                .tray_unavailable(reason)
-                                            {
+                                            if !service.tray_unavailable(reason).await {
                                                 let _ = conn.close().await;
                                                 break;
                                             }
@@ -190,7 +179,7 @@ pub(crate) async fn run<T: Tray>(
                                 Err(reason) => {
                                     watcher_exists = false;
                                     host_exists = false;
-                                    if !state.lock().await.tray.tray_unavailable(reason) {
+                                    if !service.tray_unavailable(reason).await {
                                         let _ = conn.close().await;
                                         break;
                                     }
@@ -200,7 +189,7 @@ pub(crate) async fn run<T: Tray>(
                         None => {
                             watcher_exists = false;
                             host_exists = false;
-                            if !state.lock().await.tray.tray_unavailable(Error::NoWatcher) {
+                            if !service.tray_unavailable(Error::NoWatcher).await {
                                 let _ = conn.close().await;
                                 break;
                             }
@@ -219,18 +208,18 @@ pub(crate) async fn run<T: Tray>(
                     match query_host(&snw_object).await {
                         Ok(true) if !host_exists => {
                             host_exists = true;
-                            state.lock().await.tray.tray_available();
+                            service.tray_available().await;
                         }
                         Ok(false) if host_exists => {
                             host_exists = false;
-                            if !state.lock().await.tray.tray_unavailable(Error::NoHost) {
+                            if !service.tray_unavailable(Error::NoHost).await {
                                 let _ = conn.close().await;
                                 break;
                             }
                         }
                         Err(reason) => {
                             host_exists = false;
-                            if !state.lock().await.tray.tray_unavailable(reason) {
+                            if !service.tray_unavailable(reason).await {
                                 let _ = conn.close().await;
                                 break;
                             }
@@ -241,8 +230,11 @@ pub(crate) async fn run<T: Tray>(
                 Some(msg) = handle_rx.recv() => {
                     match msg {
                         HandleRequest::Update(signal) => {
-                            let mut service = state.lock().await;
-                            let _ = service.update(&conn).await;
+                            service
+                                .lock_state(async |state| {
+                                    let _ = state.update(&conn).await;
+                                })
+                                .await;
                             let _ = signal.send(());
                         }
                         HandleRequest::Shutdown(signal) => {
@@ -335,7 +327,17 @@ impl<T: Tray> Service<T> {
         F: AsyncFnOnce(&mut State<T>) -> R,
     {
         let mut state = self.state.lock().await;
-        f(&mut state).await
+        crate::IN_CALLBACK.scope(true, f(&mut state)).await
+    }
+
+    async fn tray_unavailable(&self, reason: Error) -> bool {
+        self.lock_state(async |state| state.tray.tray_unavailable(reason))
+            .await
+    }
+
+    async fn tray_available(&self) {
+        self.lock_state(async |state| state.tray.tray_available())
+            .await
     }
 }
 

@@ -246,7 +246,12 @@ impl<T> Handle<T> {
     ///
     /// Returns the result of `f`, returns `None` if the tray service
     /// has been shutdown.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called in a Tray callback.
     pub fn update<R, F: FnOnce(&mut T) -> R>(&self, f: F) -> Option<R> {
+        crate::assert_not_in_callback("Handle::update");
         compat::block_on(self.0.update(f))
     }
 
@@ -262,11 +267,20 @@ impl<T> Handle<T> {
 }
 
 /// Returned by [`Handle::shutdown`]
+///
+/// # Panics
+///
+/// Panics if awaited in a Tray callback.
 pub struct ShutdownAwaiter(crate::ShutdownAwaiter);
 
 impl ShutdownAwaiter {
     /// Wait the shutdown to complete
+    ///
+    /// # Panics
+    ///
+    /// Panics if called in a Tray callback.
     pub fn wait(self) {
+        crate::assert_not_in_callback("ShutdownAwaiter::wait");
         compat::block_on(self.0)
     }
 }

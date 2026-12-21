@@ -65,6 +65,7 @@ impl Context {
                 }
             }
             select! {
+                biased;
                 _ = wait => {}
                 _ = &mut timeout => {
                     break;

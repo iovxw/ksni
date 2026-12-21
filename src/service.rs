@@ -145,6 +145,7 @@ pub(crate) async fn run<T: Tray>(
     let service_task = async move {
         loop {
             select! {
+                biased;
                 Some(event) = name_changed_signal.next() => {
                     let args = event.args().expect("dbus daemon should follow the specification");
                     let was_available = watcher_exists && host_exists;

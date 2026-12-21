@@ -211,6 +211,10 @@ pub(crate) async fn run<T: Tray>(
                         continue;
                     }
 
+                    // Host signals are only a wake-up. Queued registered/unregistered
+                    // messages may be stale after watcher state changes, so re-query the
+                    // current host availability instead of inferring it from signal kind
+                    // or order.
                     match query_host(&snw_object).await {
                         Ok(true) if !host_exists => {
                             host_exists = true;

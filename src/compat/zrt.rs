@@ -46,6 +46,10 @@ pub async fn sleep(duration: Duration) {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! select {
+    (biased; $($tt:tt)*) => {
+        $crate::select!(@parse [] $($tt)*)
+    };
+
     // Normalize the branches into `(pattern = expression => block)` groups so
     // that a trailing `else => block` can be parsed unambiguously.
     (@parse [$($branches:tt)*] , $($rest:tt)*) => {
@@ -75,7 +79,7 @@ macro_rules! select {
             0usize $(+ { let _ = stringify!($pat); 1usize })*
         );
 
-        futures_util::select! {
+        futures_util::select_biased! {
             $( value = futures_util::FutureExt::fuse(async {
                 let guard = $guard;
                 let future = $exp;
@@ -127,7 +131,7 @@ macro_rules! select {
     }};
 
     ($($tt:tt)*) => {
-        $crate::select!(@parse [] $($tt)*)
+        compile_error!("select! requires `biased;`");
     };
 }
 pub use crate::select;
@@ -181,6 +185,7 @@ mod tests {
     fn select_guard_true() {
         let result = futures_executor::block_on(async {
             crate::select! {
+                biased;
                 value = future::ready(1u8), if true => {
                     value
                 }
@@ -205,6 +210,7 @@ mod tests {
                 1u8
             });
             crate::select! {
+                biased;
                 value = disabled, if false => {
                     value
                 }
@@ -224,6 +230,7 @@ mod tests {
     fn select_all_guards_false_uses_else() {
         let result = futures_executor::block_on(async {
             crate::select! {
+                biased;
                 _ = future::ready(1u8), if false => {
                     1
                 }
@@ -242,6 +249,7 @@ mod tests {
     fn select_guard_and_pattern_mismatch_use_else() {
         let result = futures_executor::block_on(async {
             crate::select! {
+                biased;
                 Some(_) = future::ready(None::<u8>), if true => {
                     1
                 }
@@ -266,6 +274,7 @@ mod tests {
             let mut seen = Vec::new();
             for _ in 0..2 {
                 crate::select! {
+                    biased;
                     value = future::ready(1u8), if allow => {
                         seen.push(value);
                     }

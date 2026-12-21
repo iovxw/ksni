@@ -25,7 +25,7 @@ BREAKING CHANGES
   - `Tray::watcher_offline` -> `Tray::tray_unavailable`
   - `Error::Watcher` -> `Error::NoWatcher`
   - `Error::WontShow` -> `Error::NoHost`
-- Track host registration changes at runtime and re-register when the watcher restarts
+- `Handle::update` now panic when called in a tray callback, instead of deadlocking
 - Reduce unnecessary tray/menu updates
 - Protocol: Minimal menu layout updates
   - `LayoutUpdated` is emitted for each submenu instead of the whole menu

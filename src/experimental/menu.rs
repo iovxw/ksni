@@ -3,6 +3,7 @@ use std::fmt;
 pub use crate::menu::{Disposition, TextDirection};
 
 /// Experimental menu item, message-driven.
+#[derive(Clone)]
 pub enum Item<Msg> {
     Standard(StandardItem<Msg>),
     Separator,
@@ -23,6 +24,7 @@ impl<Msg: fmt::Debug> fmt::Debug for Item<Msg> {
     }
 }
 
+#[derive(Clone)]
 /// A standard clickable menu item.
 pub struct StandardItem<Msg> {
     /// Text of the item, except that:
@@ -103,6 +105,7 @@ impl<Msg> Default for StandardItem<Msg> {
 }
 
 /// A checkable menu item.
+#[derive(Clone)]
 pub struct CheckmarkItem<Msg> {
     /// Text of the item, except that:
     /// -# two consecutive underscore characters "__" are displayed as a
@@ -186,6 +189,7 @@ impl<Msg> Default for CheckmarkItem<Msg> {
 }
 
 /// A menu item that opens a sub-menu.
+#[derive(Clone)]
 pub struct Submenu<Msg> {
     /// Text of the item, except that:
     /// -# two consecutive underscore characters "__" are displayed as a
@@ -290,6 +294,7 @@ impl<Msg> Default for Submenu<Msg> {
 }
 
 /// A group of mutually-exclusive radio options.
+#[derive(Clone)]
 pub struct RadioGroup<Msg> {
     /// Index of the currently selected radio item.
     pub selected: usize,

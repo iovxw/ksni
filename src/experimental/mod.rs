@@ -131,16 +131,16 @@ impl<T> EventQueue<T> {
             // Register before checking to avoid a lost wakeup.
             let wait = self.notify.notified();
 
-            if let Some(event) = self.queue.pop() {
-                return Some(event);
+            if self.closed.load(Ordering::Acquire) {
+                return None;
             }
 
-            if self.closed.load(Ordering::Acquire) {
-                // Drain events that were sent before close was observed.
-                if let Some(event) = self.queue.pop() {
-                    return Some(event);
-                }
-                return None;
+            // if another thread sets closed = true at this point
+            // we may still return Some just after the channel has closed
+            // that's fine
+
+            if let Some(event) = self.queue.pop() {
+                return Some(event);
             }
 
             wait.await;
@@ -792,7 +792,8 @@ where
 {
     /// Receives the next event.
     ///
-    /// Returns `None` when the service has been shutdown and queued events are drained.
+    /// Returns `None` when the service has been shutdown. Pending events are
+    /// discarded once shutdown is finished.
     ///
     /// When the inner queue is full, the oldest event is evicted. So keep polling
     pub async fn recv(&mut self) -> Option<Event<T::Msg>> {

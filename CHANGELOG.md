@@ -20,6 +20,7 @@ BREAKING CHANGES
 - Event callbacks now wait for the XDG token before running
   - The wait can be limited by `xdg_token_timeout`
 - `SubMenu` -> `Submenu`
+- `Handle::is_closed` -> `Handle::is_stopped`
 - Tray availability API renames:
   - `Tray::watcher_online` -> `Tray::tray_available`
   - `Tray::watcher_offline` -> `Tray::tray_unavailable`

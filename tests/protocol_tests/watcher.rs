@@ -48,7 +48,7 @@ pub fn tray_unavailable_stops_service<E: Env>() {
 
     wait_until(
         DEFAULT_TIMEOUT,
-        || env.is_handle_closed(&handle),
+        || env.is_service_stopped(&handle),
         "tray should stop after tray_unavailable returns false",
     );
 }

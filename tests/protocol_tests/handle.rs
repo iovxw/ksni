@@ -2,7 +2,7 @@ use crate::support::dbus::{wait_until, DEFAULT_TIMEOUT};
 use crate::support::env::{wait_for_item_registration, Env, SpawnOptions, Watcher};
 use crate::support::fixtures::TestTray;
 
-pub fn handle_is_closed<E: Env>() {
+pub fn tray_service_is_stopped<E: Env>() {
     let env = E::new();
     let watcher = Watcher::start(true, None);
     let (tray, _) = TestTray::<false>::new("runtime-protocol-tray", (), |_| Vec::new());
@@ -11,14 +11,14 @@ pub fn handle_is_closed<E: Env>() {
         .expect("tray should start");
     wait_for_item_registration(&watcher, DEFAULT_TIMEOUT);
     assert!(
-        !env.is_handle_closed(&handle),
-        "is_closed should be false while the tray is running"
+        !env.is_service_stopped(&handle),
+        "handle should report the service as running"
     );
     env.shutdown_tray(&handle);
     wait_until(
         DEFAULT_TIMEOUT,
-        || env.is_handle_closed(&handle),
-        "is_closed should become true after shutdown",
+        || env.is_service_stopped(&handle),
+        "handle should report the service as stopped after shutdown",
     );
     watcher.close();
 }
@@ -42,19 +42,19 @@ pub fn handle_clone<E: Env>() {
     })
     .expect("update from clone should work");
     assert!(
-        !env.is_handle_closed(&handle2),
-        "cloned handle should not be closed while tray is running"
+        !env.is_service_stopped(&handle2),
+        "cloned handle should report the service as running"
     );
 
     env.shutdown_tray(&handle);
     wait_until(
         DEFAULT_TIMEOUT,
-        || env.is_handle_closed(&handle2),
-        "cloned handle should also see shutdown",
+        || env.is_service_stopped(&handle2),
+        "cloned handle should report the service as stopped after shutdown",
     );
     assert!(
-        env.is_handle_closed(&handle),
-        "original handle should also be closed after shutdown"
+        env.is_service_stopped(&handle),
+        "original handle should report the service as stopped after shutdown"
     );
     watcher.close();
 }
@@ -70,8 +70,8 @@ pub fn update_after_shutdown_returns_none<E: Env>() {
     env.shutdown_tray(&handle);
     wait_until(
         DEFAULT_TIMEOUT,
-        || env.is_handle_closed(&handle),
-        "handle should be closed after shutdown",
+        || env.is_service_stopped(&handle),
+        "handle should report the service as stopped after shutdown",
     );
     let result = env.update_tray(&handle, |_| ());
     assert!(result.is_none(), "update after shutdown should return None");

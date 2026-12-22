@@ -168,7 +168,7 @@ pub fn registration_no_host_assume_sni_available_stops<E: Env>() {
         .expect("assume_sni_available should route NoHost to tray_unavailable");
     wait_until(
         DEFAULT_TIMEOUT,
-        || env.is_handle_closed(&handle),
+        || env.is_service_stopped(&handle),
         "tray should stop after NoHost tray_unavailable returns false",
     );
     let snapshot = snapshot_events(&events);

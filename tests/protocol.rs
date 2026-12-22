@@ -106,7 +106,7 @@ protocol_suites! {
         dynamic_watcher_properties,
         tray_unavailable_stops_service,
         update_after_shutdown_returns_none,
-        handle_is_closed,
+        tray_service_is_stopped,
         handle_clone,
         menu_item_optional_properties,
         watcher_multiple_unavailable_available_cycles,

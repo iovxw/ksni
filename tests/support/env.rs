@@ -44,7 +44,7 @@ pub trait Env: Sized + 'static {
         F: FnOnce(&mut T) -> R + Send + 'static;
 
     fn shutdown_tray<T: Tray>(&self, handle: &Self::Handle<T>);
-    fn is_handle_closed<T: Tray>(&self, handle: &Self::Handle<T>) -> bool;
+    fn is_service_stopped<T: Tray>(&self, handle: &Self::Handle<T>) -> bool;
 }
 
 /// A mock `org.kde.StatusNotifierWatcher` shared by all backends.
@@ -217,8 +217,8 @@ impl Env for TokioEnv {
         rx.recv().expect("shutdown task should complete");
     }
 
-    fn is_handle_closed<T: Tray>(&self, handle: &Self::Handle<T>) -> bool {
-        ksni::Handle::is_closed(handle)
+    fn is_service_stopped<T: Tray>(&self, handle: &Self::Handle<T>) -> bool {
+        ksni::Handle::is_stopped(handle)
     }
 }
 
@@ -268,8 +268,8 @@ impl Env for CommonEnv {
         });
     }
 
-    fn is_handle_closed<T: Tray>(&self, handle: &Self::Handle<T>) -> bool {
-        ksni::Handle::is_closed(handle)
+    fn is_service_stopped<T: Tray>(&self, handle: &Self::Handle<T>) -> bool {
+        ksni::Handle::is_stopped(handle)
     }
 }
 
@@ -312,8 +312,8 @@ impl Env for BlockingEnv {
         ksni::blocking::Handle::shutdown(handle).wait();
     }
 
-    fn is_handle_closed<T: Tray>(&self, handle: &Self::Handle<T>) -> bool {
-        ksni::blocking::Handle::is_closed(handle)
+    fn is_service_stopped<T: Tray>(&self, handle: &Self::Handle<T>) -> bool {
+        ksni::blocking::Handle::is_stopped(handle)
     }
 }
 

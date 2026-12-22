@@ -261,8 +261,8 @@ impl<T> Handle<T> {
     }
 
     /// Returns `true` if the tray service has been shutdown
-    pub fn is_closed(&self) -> bool {
-        self.0.is_closed()
+    pub fn is_stopped(&self) -> bool {
+        self.0.is_stopped()
     }
 }
 

@@ -100,10 +100,7 @@ task_local! {
 
 pub(crate) fn assert_not_in_callback(what: &str) {
     let in_callback = IN_CALLBACK.try_with(|v| *v).unwrap_or(false);
-    assert!(
-        !in_callback,
-        "{what} cannot be called in a Tray callback."
-    );
+    assert!(!in_callback, "{what} cannot be called in a Tray callback.");
 }
 
 /// Marker types for each tray hook, used to tell their default implementations apart.
@@ -839,7 +836,7 @@ impl<T> Handle<T> {
     }
 
     /// Returns `true` if the tray service has been shutdown
-    pub fn is_closed(&self) -> bool {
+    pub fn is_stopped(&self) -> bool {
         self.sender.is_closed()
     }
 }

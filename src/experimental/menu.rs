@@ -3,7 +3,7 @@ use std::fmt;
 pub use crate::menu::{Disposition, TextDirection};
 
 /// Experimental menu item, message-driven.
-pub enum Item<Msg = ()> {
+pub enum Item<Msg> {
     Standard(StandardItem<Msg>),
     Separator,
     Checkmark(CheckmarkItem<Msg>),
@@ -23,17 +23,50 @@ impl<Msg: fmt::Debug> fmt::Debug for Item<Msg> {
     }
 }
 
-pub struct StandardItem<Msg = ()> {
+/// A standard clickable menu item.
+pub struct StandardItem<Msg> {
+    /// Text of the item, except that:
+    /// -# two consecutive underscore characters "__" are displayed as a
+    /// single underscore,
+    /// -# any remaining underscore characters are not displayed at all,
+    /// -# the first of those remaining underscore characters (unless it is
+    /// the last character in the string) indicates that the following
+    /// character is the access key.
     pub label: String,
+    /// Provide a textual description of any information that the icon may
+    /// convey. The contents of this property are passed through to
+    /// assistive technologies such as the Orca screen reader. The contents
+    /// of this property will not be visible in the menu item. If this
+    /// property is set, Orca will use this property instead of the label
+    /// property.
+    ///
+    /// This property is defined in libdbusmenu but is not part of the
+    /// DBusMenu specification XML, so it may not be widely supported.
     pub accessible_desc: String,
+    /// Whether the item can be activated or not.
     pub enabled: bool,
+    /// True if the item is visible in the menu.
     pub visible: bool,
+    /// Icon name of the item, following the freedesktop.org icon spec.
     pub icon_name: String,
+    /// PNG data of the icon.
     pub icon_data: Vec<u8>,
+    /// The shortcut of the item. Each array represents the key press
+    /// in the list of keypresses. Each list of strings contains a list of
+    /// modifiers and then the key that is used. The modifier strings
+    /// allowed are: "Control", "Alt", "Shift" and "Super".
+    /// - A simple shortcut like Ctrl+S is represented as:
+    ///   [["Control", "S"]]
+    /// - A complex shortcut like Ctrl+Q, Alt+X is represented as:
+    ///   [["Control", "Q"], ["Alt", "X"]]
     pub shortcut: Vec<Vec<String>>,
+    /// How the menuitem feels the information it's displaying to the
+    /// user should be presented.
     pub disposition: crate::menu::Disposition,
 
-    /// Emits `Event::MenuActivate { msg, token }` when activated.
+    /// Message emitted as [`crate::experimental::Event::MenuActivate`] when the item is activated.
+    ///
+    /// `None` means no event is emitted.
     pub activate: Option<Msg>,
 }
 
@@ -69,18 +102,52 @@ impl<Msg> Default for StandardItem<Msg> {
     }
 }
 
-pub struct CheckmarkItem<Msg = ()> {
+/// A checkable menu item.
+pub struct CheckmarkItem<Msg> {
+    /// Text of the item, except that:
+    /// -# two consecutive underscore characters "__" are displayed as a
+    /// single underscore,
+    /// -# any remaining underscore characters are not displayed at all,
+    /// -# the first of those remaining underscore characters (unless it is
+    /// the last character in the string) indicates that the following
+    /// character is the access key.
     pub label: String,
+    /// Provide a textual description of any information that the icon may
+    /// convey. The contents of this property are passed through to
+    /// assistive technologies such as the Orca screen reader. The contents
+    /// of this property will not be visible in the menu item. If this
+    /// property is set, Orca will use this property instead of the label
+    /// property.
+    ///
+    /// This property is defined in libdbusmenu but is not part of the
+    /// DBusMenu specification XML, so it may not be widely supported.
     pub accessible_desc: String,
+    /// Whether the item can be activated or not.
     pub enabled: bool,
+    /// True if the item is visible in the menu.
     pub visible: bool,
+    /// Whether the item is currently checked.
     pub checked: bool,
+    /// Icon name of the item, following the freedesktop.org icon spec.
     pub icon_name: String,
+    /// PNG data of the icon.
     pub icon_data: Vec<u8>,
+    /// The shortcut of the item. Each array represents the key press
+    /// in the list of keypresses. Each list of strings contains a list of
+    /// modifiers and then the key that is used. The modifier strings
+    /// allowed are: "Control", "Alt", "Shift" and "Super".
+    /// - A simple shortcut like Ctrl+S is represented as:
+    ///   [["Control", "S"]]
+    /// - A complex shortcut like Ctrl+Q, Alt+X is represented as:
+    ///   [["Control", "Q"], ["Alt", "X"]]
     pub shortcut: Vec<Vec<String>>,
+    /// How the menuitem feels the information it's displaying to the
+    /// user should be presented.
     pub disposition: crate::menu::Disposition,
 
-    /// Emits `Event::MenuActivate { msg, token }` when activated.
+    /// Message emitted as [`crate::experimental::Event::MenuActivate`] when the item is activated.
+    ///
+    /// `None` means no event is emitted.
     pub activate: Option<Msg>,
 }
 
@@ -118,23 +185,69 @@ impl<Msg> Default for CheckmarkItem<Msg> {
     }
 }
 
-pub struct Submenu<Msg = ()> {
+/// A menu item that opens a sub-menu.
+pub struct Submenu<Msg> {
+    /// Text of the item, except that:
+    /// -# two consecutive underscore characters "__" are displayed as a
+    /// single underscore,
+    /// -# any remaining underscore characters are not displayed at all,
+    /// -# the first of those remaining underscore characters (unless it is
+    /// the last character in the string) indicates that the following
+    /// character is the access key.
     pub label: String,
+    /// Provide a textual description of any information that the icon may
+    /// convey. The contents of this property are passed through to
+    /// assistive technologies such as the Orca screen reader. The contents
+    /// of this property will not be visible in the menu item. If this
+    /// property is set, Orca will use this property instead of the label
+    /// property.
+    ///
+    /// This property is defined in libdbusmenu but is not part of the
+    /// DBusMenu specification XML, so it may not be widely supported.
     pub accessible_desc: String,
+    /// Whether the item can be activated or not.
     pub enabled: bool,
+    /// True if the item is visible in the menu.
     pub visible: bool,
+    /// Icon name of the item, following the freedesktop.org icon spec.
     pub icon_name: String,
+    /// PNG data of the icon.
     pub icon_data: Vec<u8>,
+    /// The shortcut of the item. Each array represents the key press
+    /// in the list of keypresses. Each list of strings contains a list of
+    /// modifiers and then the key that is used. The modifier strings
+    /// allowed are: "Control", "Alt", "Shift" and "Super".
+    /// - A simple shortcut like Ctrl+S is represented as:
+    ///   [["Control", "S"]]
+    /// - A complex shortcut like Ctrl+Q, Alt+X is represented as:
+    ///   [["Control", "Q"], ["Alt", "X"]]
     pub shortcut: Vec<Vec<String>>,
+    /// How the menuitem feels the information it's displaying to the
+    /// user should be presented.
     pub disposition: crate::menu::Disposition,
 
-    /// Emits `Event::MenuAboutToShow { msg }`.
+    /// Message emitted as [`crate::experimental::Event::MenuAboutToShow`] when the submenu is about to show.
+    ///
+    /// Emitted when the host is preparing to show this submenu.
+    ///
+    /// This can be used to update the submenu contents before the submenu is shown,
+    /// but some hosts may emit this after or while the submenu is being displayed.
+    ///
+    /// The order relative to `open` is not guaranteed.
+    /// `None` means no event is emitted.
     pub about_to_show: Option<Msg>,
-    /// Emits `Event::MenuOpen { msg }`.
+    /// Message emitted as [`crate::experimental::Event::MenuOpen`] when the submenu is opened.
+    ///
+    /// Not all hosts implement this event.
+    /// `None` means no event is emitted.
     pub open: Option<Msg>,
-    /// Emits `Event::MenuClose { msg }`.
+    /// Message emitted as [`crate::experimental::Event::MenuClose`] when the submenu is closed.
+    ///
+    /// Not all hosts implement this event.
+    /// `None` means no event is emitted.
     pub close: Option<Msg>,
 
+    /// List of child menu items.
     pub submenu: Vec<Item<Msg>>,
 }
 
@@ -176,12 +289,18 @@ impl<Msg> Default for Submenu<Msg> {
     }
 }
 
-pub struct RadioGroup<Msg = ()> {
+/// A group of mutually-exclusive radio options.
+pub struct RadioGroup<Msg> {
+    /// Index of the currently selected radio item.
     pub selected: usize,
 
-    /// Emits `Event::MenuSelect { msg, index, token }`.
+    /// Message emitted as [`crate::experimental::Event::MenuSelect`] when an option is selected.
+    ///
+    /// The event includes the selected item's index and, when available, the XDG activation token.
+    /// `None` means no event is emitted.
     pub select: Option<Msg>,
 
+    /// List of radio options.
     pub options: Vec<RadioItem>,
 }
 
@@ -205,15 +324,46 @@ impl<Msg> Default for RadioGroup<Msg> {
     }
 }
 
+/// A single option inside a [`RadioGroup`].
 #[derive(Clone, Debug)]
 pub struct RadioItem {
+    /// Text of the item, except that:
+    /// -# two consecutive underscore characters "__" are displayed as a
+    /// single underscore,
+    /// -# any remaining underscore characters are not displayed at all,
+    /// -# the first of those remaining underscore characters (unless it is
+    /// the last character in the string) indicates that the following
+    /// character is the access key.
     pub label: String,
+    /// Provide a textual description of any information that the icon may
+    /// convey. The contents of this property are passed through to
+    /// assistive technologies such as the Orca screen reader. The contents
+    /// of this property will not be visible in the menu item. If this
+    /// property is set, Orca will use this property instead of the label
+    /// property.
+    ///
+    /// This property is defined in libdbusmenu but is not part of the
+    /// DBusMenu specification XML, so it may not be widely supported.
     pub accessible_desc: String,
+    /// Whether the item can be activated or not.
     pub enabled: bool,
+    /// True if the item is visible in the menu.
     pub visible: bool,
+    /// Icon name of the item, following the freedesktop.org icon spec.
     pub icon_name: String,
+    /// PNG data of the icon.
     pub icon_data: Vec<u8>,
+    /// The shortcut of the item. Each array represents the key press
+    /// in the list of keypresses. Each list of strings contains a list of
+    /// modifiers and then the key that is used. The modifier strings
+    /// allowed are: "Control", "Alt", "Shift" and "Super".
+    /// - A simple shortcut like Ctrl+S is represented as:
+    ///   [["Control", "S"]]
+    /// - A complex shortcut like Ctrl+Q, Alt+X is represented as:
+    ///   [["Control", "Q"], ["Alt", "X"]]
     pub shortcut: Vec<Vec<String>>,
+    /// How the menuitem feels the information it's displaying to the
+    /// user should be presented.
     pub disposition: crate::menu::Disposition,
 }
 

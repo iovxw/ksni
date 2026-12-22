@@ -1,12 +1,5 @@
 //! Types used to construct a menu
 
-#[cfg(feature = "node")]
-mod helper;
-#[cfg(feature = "node")]
-#[doc(inline)]
-#[cfg_attr(docsrs, doc(cfg(feature = "blocking")))]
-pub use helper::Node;
-
 use std::cell::Cell;
 use std::collections::{HashSet, VecDeque};
 use std::fmt;

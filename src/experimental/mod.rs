@@ -11,7 +11,7 @@
 //! ```no_run
 //! use ksni::experimental::{menu::*, Event, Tray, TrayMethods, TrayView};
 //!
-//! #[derive(Clone, Debug, PartialEq, Eq)]
+//! #[derive(Clone)]
 //! enum Msg {
 //!     ABSwitch,
 //!     Open,
@@ -784,6 +784,15 @@ where
 pub struct Handle<T: TrayView> {
     inner: crate::Handle<Inner<T>>,
     events: Arc<EventQueue<Event<T::Msg>>>,
+}
+
+impl<T: TrayView> Clone for Handle<T> {
+    fn clone(&self) -> Self {
+        Handle {
+            inner: self.inner.clone(),
+            events: self.events.clone(),
+        }
+    }
 }
 
 impl<T> Handle<T>

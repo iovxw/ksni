@@ -33,7 +33,7 @@ BREAKING CHANGES
   - The old behavior was a workaround for some broken hosts, they are fixed now
 
 ## Added
-- `accessible_desc` on `StandardItem`, `CheckmarkItem` and `SubMenu`, so screen readers can describe an item beyond its label
+- `accessible_desc` on `StandardItem`, `CheckmarkItem`, `SubMenu` and `RadioItem`, so screen readers can describe an item beyond its label
 - `xdg_token_timeout` on `TrayMethods` and `TrayServiceBuilder` (async and blocking) to configure how long event callbacks wait for an XDG activation token. Defaults to 20ms.
 - `Tray::menu_open` `Tray::menu_close` `Submenu::open` `Submenu::close` 
 - `Submenu::about_to_show`

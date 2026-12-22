@@ -84,6 +84,7 @@
 
 pub mod menu;
 
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -148,6 +149,7 @@ impl<T> EventQueue<T> {
 }
 
 /// A snapshot of the tray's visual state and menu.
+#[derive(Clone)]
 pub struct Tray<Msg> {
     /// It's a name that should be unique for this application and consistent
     /// between sessions, such as the application name itself.
@@ -510,6 +512,7 @@ impl<Msg> Drop for EventSender<Msg> {
 struct Inner<T: TrayView> {
     state: T,
     events: EventSender<T::Msg>,
+    view_cache: RefCell<Option<Tray<T::Msg>>>,
 }
 
 impl<T: TrayView> Inner<T> {
@@ -517,23 +520,30 @@ impl<T: TrayView> Inner<T> {
         self.events.0.send(event);
     }
 
-    fn view(&self) -> Tray<T::Msg> {
-        self.state.view()
+    fn invalidate_view(&mut self) {
+        *self.view_cache.get_mut() = None;
+    }
+
+    fn with_view<R>(&self, f: impl FnOnce(&Tray<T::Msg>) -> R) -> R {
+        if self.view_cache.borrow().is_none() {
+            let view = self.state.view();
+            *self.view_cache.borrow_mut() = Some(view);
+        }
+        let cache = self.view_cache.borrow();
+        f(cache.as_ref().expect("view cache was just populated"))
     }
 }
 
 fn convert_menu<T>(items: Vec<menu::Item<T::Msg>>) -> Vec<core_menu::MenuItem<Inner<T>>>
 where
-    T: TrayView + Send + 'static,
-    T::Msg: Clone + Send + 'static,
+    T: TrayView,
 {
     items.into_iter().map(convert_item::<T>).collect()
 }
 
 fn convert_item<T>(item: menu::Item<T::Msg>) -> core_menu::MenuItem<Inner<T>>
 where
-    T: TrayView + Send + 'static,
-    T::Msg: Clone + Send + 'static,
+    T: TrayView,
 {
     match item {
         menu::Item::Standard(item) => core_menu::MenuItem::Standard(core_menu::StandardItem {
@@ -639,7 +649,6 @@ where
 impl<T> crate::Tray for Inner<T>
 where
     T: TrayView + Send + 'static,
-    T::Msg: Clone + Send + 'static,
 {
     const MENU_ON_ACTIVATE: bool = T::MENU_ON_ACTIVATE;
 
@@ -660,67 +669,68 @@ where
     }
 
     fn id(&self) -> String {
-        self.view().id
+        self.with_view(|v| v.id.clone())
     }
 
     fn category(&self) -> Category {
-        self.view().category
+        self.with_view(|v| v.category)
     }
 
     fn title(&self) -> String {
-        self.view().title
+        self.with_view(|v| v.title.clone())
     }
 
     fn status(&self) -> Status {
-        self.view().status
+        self.with_view(|v| v.status)
     }
 
     fn window_id(&self) -> i32 {
-        self.view().window_id
+        self.with_view(|v| v.window_id)
     }
 
     fn icon_theme_path(&self) -> String {
-        self.view().icon_theme_path
+        self.with_view(|v| v.icon_theme_path.clone())
     }
 
     fn icon_name(&self) -> String {
-        self.view().icon_name
+        self.with_view(|v| v.icon_name.clone())
     }
 
     fn icon_pixmap(&self) -> Vec<Icon> {
-        self.view().icon_pixmap
+        self.with_view(|v| v.icon_pixmap.clone())
     }
 
     fn overlay_icon_name(&self) -> String {
-        self.view().overlay_icon_name
+        self.with_view(|v| v.overlay_icon_name.clone())
     }
 
     fn overlay_icon_pixmap(&self) -> Vec<Icon> {
-        self.view().overlay_icon_pixmap
+        self.with_view(|v| v.overlay_icon_pixmap.clone())
     }
 
     fn attention_icon_name(&self) -> String {
-        self.view().attention_icon_name
+        self.with_view(|v| v.attention_icon_name.clone())
     }
 
     fn attention_icon_pixmap(&self) -> Vec<Icon> {
-        self.view().attention_icon_pixmap
+        self.with_view(|v| v.attention_icon_pixmap.clone())
     }
 
     fn attention_movie_name(&self) -> String {
-        self.view().attention_movie_name
+        self.with_view(|v| v.attention_movie_name.clone())
     }
 
     fn tool_tip(&self) -> ToolTip {
-        self.view().tool_tip
+        self.with_view(|v| v.tool_tip.clone())
     }
 
     fn text_direction(&self) -> TextDirection {
-        self.view().text_direction
+        self.with_view(|v| v.text_direction)
     }
 
     fn menu(&self) -> Vec<core_menu::MenuItem<Self>> {
-        convert_menu::<T>(self.view().menu)
+        let menu = self.with_view(|v| v.menu.clone());
+        convert_menu::<T>(menu)
     }
 
     fn menu_about_to_show(&mut self) {
@@ -746,27 +756,27 @@ where
 
     #[cfg(feature = "ayatana")]
     fn icon_accessible_desc(&self) -> String {
-        self.view().icon_accessible_desc
+        self.with_view(|v| v.icon_accessible_desc.clone())
     }
 
     #[cfg(feature = "ayatana")]
     fn attention_accessible_desc(&self) -> String {
-        self.view().attention_accessible_desc
+        self.with_view(|v| v.attention_accessible_desc.clone())
     }
 
     #[cfg(feature = "ayatana")]
     fn x_ayatana_label(&self) -> String {
-        self.view().x_ayatana_label
+        self.with_view(|v| v.x_ayatana_label.clone())
     }
 
     #[cfg(feature = "ayatana")]
     fn x_ayatana_label_guide(&self) -> String {
-        self.view().x_ayatana_label_guide
+        self.with_view(|v| v.x_ayatana_label_guide.clone())
     }
 
     #[cfg(feature = "ayatana")]
     fn x_ayatana_ordering_index(&self) -> u32 {
-        self.view().x_ayatana_ordering_index
+        self.with_view(|v| v.x_ayatana_ordering_index)
     }
 }
 
@@ -779,7 +789,6 @@ pub struct Handle<T: TrayView> {
 impl<T> Handle<T>
 where
     T: TrayView + Send + 'static,
-    T::Msg: Clone + Send + 'static,
 {
     /// Receives the next event.
     ///
@@ -794,7 +803,13 @@ where
     ///
     /// Returns `None` if the tray service has been shutdown.
     pub async fn update<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
-        self.inner.update(|inner| f(&mut inner.state)).await
+        self.inner
+            .update(|inner| {
+                let r = f(&mut inner.state);
+                inner.invalidate_view();
+                r
+            })
+            .await
     }
 
     /// Shutdown the tray service.
@@ -823,7 +838,6 @@ pub struct TrayServiceBuilder<T: TrayView> {
 impl<T> TrayServiceBuilder<T>
 where
     T: TrayView + Send + 'static,
-    T::Msg: Clone + Send + 'static,
 {
     fn new(tray: T) -> Self {
         Self {
@@ -864,6 +878,7 @@ where
         let inner = Inner {
             state: self.tray,
             events: EventSender(events.clone()),
+            view_cache: RefCell::new(None),
         };
 
         let builder = crate::TrayMethods::disable_dbus_name(inner, !self.own_name)
@@ -879,10 +894,7 @@ where
 
 /// Provides methods for [`TrayView`].
 #[allow(async_fn_in_trait)]
-pub trait TrayMethods: TrayView + Sized + Send + 'static
-where
-    Self::Msg: Clone + Send + 'static,
-{
+pub trait TrayMethods: TrayView + Sized + Send + 'static {
     /// Disable owning or watching the freedesktop `StatusNotifierItem-*` D-Bus name.
     ///
     /// See [`crate::TrayMethods::disable_dbus_name`] for details.
@@ -910,9 +922,4 @@ where
     }
 }
 
-impl<T> TrayMethods for T
-where
-    T: TrayView + Sized + Send + 'static,
-    T::Msg: Clone + Send + 'static,
-{
-}
+impl<T> TrayMethods for T where T: TrayView + Sized + Send + 'static {}

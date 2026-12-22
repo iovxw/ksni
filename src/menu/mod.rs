@@ -650,6 +650,16 @@ pub struct RadioItem {
     /// the last character in the string) indicates that the following
     /// character is the access key.
     pub label: String,
+    /// Provide a textual description of any information that the icon may
+    /// convey. The contents of this property are passed through to
+    /// assistive technologies such as the Orca screen reader. The contents
+    /// of this property will not be visible in the menu item. If this
+    /// property is set, Orca will use this property instead of the label
+    /// property.
+    ///
+    /// This property is defined in libdbusmenu but is not part of the
+    /// DBusMenu specification XML, so it may not be widely supported.
+    pub accessible_desc: String,
     /// Whether the item can be activated or not.
     pub enabled: bool,
     /// True if the item is visible in the menu.
@@ -676,6 +686,7 @@ impl Default for RadioItem {
     fn default() -> Self {
         Self {
             label: String::default(),
+            accessible_desc: String::default(),
             enabled: true,
             visible: true,
             icon_name: String::default(),
@@ -1449,6 +1460,7 @@ pub(crate) fn menu_flatten<T: 'static>(
                         let item = RawMenuItem {
                             r#type: ItemType::Standard,
                             label: option.label,
+                            accessible_desc: option.accessible_desc,
                             enabled: option.enabled,
                             visible: option.visible,
                             icon_name: option.icon_name,
@@ -1557,6 +1569,23 @@ mod test {
         assert!(sub
             .to_dbus_map(&PropertyFilter::default())
             .contains_key(&MenuProperty::ChildrenDisplay));
+
+        let flat = menu_flatten(vec![
+            RadioGroup::<()> {
+                options: vec![RadioItem {
+                    label: "A".into(),
+                    accessible_desc: "Option A".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }
+            .into(),
+        ]);
+        // index 0 is the root
+        assert_eq!(
+            desc(&flat[1].0.to_dbus_map(&PropertyFilter::default())).as_deref(),
+            Some("Option A")
+        );
     }
 
     #[test]

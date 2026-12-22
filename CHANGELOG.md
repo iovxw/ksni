@@ -9,6 +9,7 @@ BREAKING CHANGES
   - Replaced by `zruntime`, which is the new default runtime used by zbus
 - `OfflineReason`
   - now use `Error`
+- `node` feature and `menu::Node`
 
 ## Changed
 - zbus 6

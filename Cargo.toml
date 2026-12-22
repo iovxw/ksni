@@ -18,7 +18,6 @@ default = ["tokio"]
 ayatana = []
 blocking = []
 experimental = []
-node = []
 tokio = ["dep:tokio", "zbus/tokio"]
 zruntime = [
     "dep:zruntime",
@@ -90,4 +89,4 @@ doc-scrape-examples = true
 name = "protocol"
 
 [package.metadata.docs.rs]
-features = ["blocking", "node", "ayatana", "experimental"]
+features = ["blocking", "ayatana", "experimental"]

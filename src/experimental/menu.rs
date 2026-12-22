@@ -64,7 +64,7 @@ pub struct StandardItem<Msg> {
     /// user should be presented.
     pub disposition: crate::menu::Disposition,
 
-    /// Message emitted as [`crate::experimental::Event::MenuActivate`] when the item is activated.
+    /// Message emitted as [`crate::experimental::Event::ItemClick`] when the item is activated.
     ///
     /// `None` means no event is emitted.
     pub activate: Option<Msg>,
@@ -145,7 +145,7 @@ pub struct CheckmarkItem<Msg> {
     /// user should be presented.
     pub disposition: crate::menu::Disposition,
 
-    /// Message emitted as [`crate::experimental::Event::MenuActivate`] when the item is activated.
+    /// Message emitted as [`crate::experimental::Event::ItemClick`] when the item is activated.
     ///
     /// `None` means no event is emitted.
     pub activate: Option<Msg>,
@@ -294,7 +294,7 @@ pub struct RadioGroup<Msg> {
     /// Index of the currently selected radio item.
     pub selected: usize,
 
-    /// Message emitted as [`crate::experimental::Event::MenuSelect`] when an option is selected.
+    /// Message emitted as [`crate::experimental::Event::OptionSelect`] when an option is selected.
     ///
     /// The event includes the selected item's index and, when available, the XDG activation token.
     /// `None` means no event is emitted.

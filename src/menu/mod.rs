@@ -1581,17 +1581,15 @@ mod test {
             .to_dbus_map(&PropertyFilter::default())
             .contains_key(&MenuProperty::ChildrenDisplay));
 
-        let flat = menu_flatten(vec![
-            RadioGroup::<()> {
-                options: vec![RadioItem {
-                    label: "A".into(),
-                    accessible_desc: "Option A".into(),
-                    ..Default::default()
-                }],
+        let flat = menu_flatten(vec![RadioGroup::<()> {
+            options: vec![RadioItem {
+                label: "A".into(),
+                accessible_desc: "Option A".into(),
                 ..Default::default()
-            }
-            .into(),
-        ]);
+            }],
+            ..Default::default()
+        }
+        .into()]);
         // index 0 is the root
         assert_eq!(
             desc(&flat[1].0.to_dbus_map(&PropertyFilter::default())).as_deref(),

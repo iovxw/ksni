@@ -816,9 +816,7 @@ where
     ///
     /// Returns a future that can be used to wait for shutdown to complete.
     pub fn shutdown(&self) -> crate::ShutdownAwaiter {
-        let awaiter = self.inner.shutdown();
-        self.events.close();
-        awaiter
+        self.inner.shutdown()
     }
 
     /// Returns `true` if the tray service has been shut down.

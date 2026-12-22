@@ -80,6 +80,9 @@ use std::time::Duration;
 pub mod blocking;
 mod compat;
 mod dbus_interface;
+#[cfg(feature = "experimental")]
+#[cfg_attr(docsrs, doc(cfg(feature = "experimental")))]
+pub mod experimental;
 pub mod menu;
 mod service;
 mod tray;

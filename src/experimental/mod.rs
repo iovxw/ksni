@@ -61,13 +61,13 @@
 //!     let mut handle = MyTray { selected: 0 }.spawn().await?;
 //!     while let Some(event) = handle.recv().await {
 //!         match event {
-//!             Event::MenuSelect { msg: Msg::ABSwitch, index, .. } => {
+//!             Event::OptionSelect { msg: Msg::ABSwitch, index, .. } => {
 //!                 handle.update(|t| t.selected = index).await;
 //!             }
-//!             Event::MenuActivate { msg: Msg::Open, token } => {
+//!             Event::ItemClick { msg: Msg::Open, token } => {
 //!                 todo!("open window with the XDG token");
 //!             }
-//!             Event::MenuActivate { msg: Msg::Quit, .. } => {
+//!             Event::ItemClick { msg: Msg::Quit, .. } => {
 //!                 handle.shutdown().await;
 //!                 break;
 //!             }
@@ -395,15 +395,16 @@ pub enum Event<Msg> {
         /// The message configured on the submenu item.
         msg: Msg,
     },
+
     /// A standard or checkmark menu item was activated.
-    MenuActivate {
+    ItemClick {
         /// The message configured on the menu item.
         msg: Msg,
         /// XDG activation token provided by the host for this event, if any.
         token: Option<String>,
     },
     /// An option in a radio group was selected.
-    MenuSelect {
+    OptionSelect {
         /// The message configured on the radio group.
         msg: Msg,
         /// Index of the selected option.
@@ -456,13 +457,13 @@ impl<Msg: std::fmt::Debug> std::fmt::Debug for Event<Msg> {
             }
             Event::MenuOpen { msg } => f.debug_struct("MenuOpen").field("msg", msg).finish(),
             Event::MenuClose { msg } => f.debug_struct("MenuClose").field("msg", msg).finish(),
-            Event::MenuActivate { msg, token } => f
-                .debug_struct("MenuActivate")
+            Event::ItemClick { msg, token } => f
+                .debug_struct("ItemClick")
                 .field("msg", msg)
                 .field("token", token)
                 .finish(),
-            Event::MenuSelect { msg, index, token } => f
-                .debug_struct("MenuSelect")
+            Event::OptionSelect { msg, index, token } => f
+                .debug_struct("OptionSelect")
                 .field("msg", msg)
                 .field("index", index)
                 .field("token", token)
@@ -546,7 +547,7 @@ where
             disposition: item.disposition,
             activate: Box::new(move |inner: &mut Inner<T>, token| {
                 if let Some(msg) = item.activate.clone() {
-                    inner.send(Event::MenuActivate { msg, token });
+                    inner.send(Event::ItemClick { msg, token });
                 } else {
                     core_menu::mark_default();
                 }
@@ -565,7 +566,7 @@ where
             disposition: item.disposition,
             activate: Box::new(move |inner: &mut Inner<T>, token| {
                 if let Some(msg) = item.activate.clone() {
-                    inner.send(Event::MenuActivate { msg, token });
+                    inner.send(Event::ItemClick { msg, token });
                 } else {
                     core_menu::mark_default();
                 }
@@ -612,7 +613,7 @@ where
             selected: item.selected,
             select: Box::new(move |inner: &mut Inner<T>, index, token| {
                 if let Some(msg) = item.select.clone() {
-                    inner.send(Event::MenuSelect { msg, index, token });
+                    inner.send(Event::OptionSelect { msg, index, token });
                 } else {
                     core_menu::mark_default();
                 }

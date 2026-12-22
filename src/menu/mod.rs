@@ -1041,9 +1041,20 @@ impl<T> RawMenuItem<T> {
     /// mutable presentation state (`enabled`, `visible`, `toggle_state`,
     /// `disposition`) is ignored on purpose, so a state change updates the
     /// item in place instead of replacing it.
+    ///
+    /// A non-empty, unchanged `accessible_desc` anchors identity, so a label
+    /// rename alone does not replace the item.
     pub(crate) fn same_item(&self, other: &Self) -> bool {
-        self.compatible_with(other)
-            && self.label == other.label
+        if !self.compatible_with(other) {
+            return false;
+        }
+
+        // A non-empty, unchanged accessible_desc anchors identity, so a label-only
+        // change still means the same item.
+        let desc_anchors_identity =
+            !self.accessible_desc.is_empty() && self.accessible_desc == other.accessible_desc;
+
+        (self.label == other.label || desc_anchors_identity)
             && self.accessible_desc == other.accessible_desc
             && self.icon_name == other.icon_name
             && self.icon_data == other.icon_data
@@ -1613,9 +1624,28 @@ mod test {
         stateful.disposition = Disposition::Warning;
         assert!(base.same_item(&stateful));
 
-        // Every identity field is.
-        let mutations: [fn(&mut RawMenuItem<()>); 5] = [
-            |item| item.label = "Close".into(),
+        // A non-empty, unchanged accessible_desc anchors identity across a label-only
+        // rename.
+        let mut renamed = item();
+        renamed.label = "Close".into();
+        assert!(base.same_item(&renamed));
+
+        // The anchor only allows a label change; other identity changes still differ.
+        let mut renamed_and_icon_changed = item();
+        renamed_and_icon_changed.label = "Close".into();
+        renamed_and_icon_changed.icon_name = "document-close".into();
+        assert!(!base.same_item(&renamed_and_icon_changed));
+
+        // Without a non-empty desc anchor, a label change is a different item.
+        let mut no_desc = item();
+        no_desc.accessible_desc.clear();
+        let mut renamed_no_desc = item();
+        renamed_no_desc.accessible_desc.clear();
+        renamed_no_desc.label = "Close".into();
+        assert!(!no_desc.same_item(&renamed_no_desc));
+
+        // Every other identity field is compared.
+        let mutations: [fn(&mut RawMenuItem<()>); 4] = [
             |item| item.accessible_desc = "Close the file".into(),
             |item| item.icon_name = "document-close".into(),
             |item| item.icon_data = vec![4, 5, 6],

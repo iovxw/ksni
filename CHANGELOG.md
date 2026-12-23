@@ -42,6 +42,11 @@ BREAKING CHANGES
 ## Fixed
 - Empty submenus now set `children-display = "submenu"`
 
+# 0.3.9 (2026-12-12)
+
+## Fixed
+- Property reads no longer suppress pending tray update signals (#54)
+
 # 0.3.8 (2026-11-25)
 
 ## Added

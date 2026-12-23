@@ -81,6 +81,10 @@ name = "realworld"
 required-features = ["tokio"]
 doc-scrape-examples = true
 [[example]]
+name = "realworld_experimental"
+required-features = ["tokio", "experimental"]
+doc-scrape-examples = true
+[[example]]
 name = "xdg_activation_token"
 required-features = ["tokio"]
 doc-scrape-examples = true

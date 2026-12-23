@@ -11,15 +11,16 @@
 //! ```no_run
 //! use ksni::experimental::{menu::*, Event, Tray, TrayMethods, TrayView};
 //!
-//! #[derive(Clone)]
+//! #[derive(Clone, PartialEq)]
 //! enum Msg {
-//!     ABSwitch,
+//!     Opt(usize),
 //!     Open,
 //!     Quit,
 //! }
 //!
 //! struct MyTray {
-//!     selected: usize,
+//!     // use Msg as ID
+//!     selected: Msg,
 //! }
 //!
 //! impl TrayView for MyTray {
@@ -37,11 +38,18 @@
 //!                     ..Default::default()
 //!                 }),
 //!                 Item::RadioGroup(RadioGroup {
-//!                     selected: self.selected,
-//!                     select: Some(Msg::ABSwitch), // index comes from Event
+//!                     selected: self.selected.clone(),
 //!                     options: vec![
-//!                         RadioItem { label: "A".into(), ..Default::default() },
-//!                         RadioItem { label: "B".into(), ..Default::default() },
+//!                         RadioItem {
+//!                             select: Some(Msg::Opt(0)),
+//!                             label: "A".into(),
+//!                             ..Default::default()
+//!                         },
+//!                         RadioItem {
+//!                             select: Some(Msg::Opt(1)),
+//!                             label: "B".into(),
+//!                             ..Default::default()
+//!                         },
 //!                     ],
 //!                 }),
 //!                 Item::Separator,
@@ -58,13 +66,23 @@
 //!
 //! #[tokio::main(flavor = "current_thread")]
 //! async fn main() -> Result<(), ksni::Error> {
-//!     let mut handle = MyTray { selected: 0 }.spawn().await?;
+//!     let mut handle = MyTray {
+//!         selected: Msg::Opt(0),
+//!     }
+//!     .spawn()
+//!     .await?;
 //!     while let Some(event) = handle.recv().await {
 //!         match event {
-//!             Event::OptionSelect { msg: Msg::ABSwitch, index, .. } => {
-//!                 handle.update(|t| t.selected = index).await;
+//!             Event::ItemClick {
+//!                 msg: msg @ Msg::Opt(_),
+//!                 ..
+//!             } => {
+//!                 handle.update(|t| t.selected = msg).await;
 //!             }
-//!             Event::ItemClick { msg: Msg::Open, token } => {
+//!             Event::ItemClick {
+//!                 msg: Msg::Open,
+//!                 token,
+//!             } => {
 //!                 todo!("open window with the XDG token");
 //!             }
 //!             Event::ItemClick { msg: Msg::Quit, .. } => {
@@ -363,19 +381,10 @@ pub enum Event<Msg> {
         msg: Msg,
     },
 
-    /// A standard or checkmark menu item was activated.
+    /// A standard, checkmark, or radio group menu item was clicked.
     ItemClick {
         /// The message configured on the menu item.
         msg: Msg,
-        /// XDG activation token provided by the host for this event, if any.
-        token: Option<String>,
-    },
-    /// An option in a radio group was selected.
-    OptionSelect {
-        /// The message configured on the radio group.
-        msg: Msg,
-        /// Index of the selected option.
-        index: usize,
         /// XDG activation token provided by the host for this event, if any.
         token: Option<String>,
     },
@@ -396,7 +405,7 @@ pub enum Event<Msg> {
 /// The service polls [`TrayView::view`] to build the current tray state.
 pub trait TrayView {
     /// Message type emitted by menu events.
-    type Msg: Clone + Send + 'static;
+    type Msg: Clone + PartialEq + Send + 'static;
 
     /// Replaces the default activate behavior with opening the menu.
     ///
@@ -526,29 +535,37 @@ where
                 submenu: convert_menu::<T>(item.submenu),
             })
         }
-        menu::Item::RadioGroup(item) => core_menu::MenuItem::RadioGroup(core_menu::RadioGroup {
-            selected: item.selected,
-            select: Box::new(move |inner: &mut Inner<T>, index, token| {
-                if let Some(msg) = item.select.clone() {
-                    inner.send(Event::OptionSelect { msg, index, token });
-                }
-                core_menu::mark_default();
-            }),
-            options: item
-                .options
-                .into_iter()
-                .map(|opt| core_menu::RadioItem {
-                    label: opt.label,
-                    accessible_desc: opt.accessible_desc,
-                    enabled: opt.enabled,
-                    visible: opt.visible,
-                    icon_name: opt.icon_name,
-                    icon_data: opt.icon_data,
-                    shortcut: opt.shortcut,
-                    disposition: opt.disposition,
-                })
-                .collect(),
-        }),
+        menu::Item::RadioGroup(item) => {
+            let option_ids: Vec<Option<T::Msg>> =
+                item.options.iter().map(|opt| opt.select.clone()).collect();
+            let selected = option_ids
+                .iter()
+                .position(|id| id.as_ref() == Some(&item.selected))
+                .unwrap_or(option_ids.len());
+            core_menu::MenuItem::RadioGroup(core_menu::RadioGroup {
+                selected,
+                select: Box::new(move |inner: &mut Inner<T>, index, token| {
+                    if let Some(msg) = option_ids.get(index).and_then(|id| id.clone()) {
+                        inner.send(Event::ItemClick { msg, token });
+                    }
+                    core_menu::mark_default();
+                }),
+                options: item
+                    .options
+                    .into_iter()
+                    .map(|opt| core_menu::RadioItem {
+                        label: opt.label,
+                        accessible_desc: opt.accessible_desc,
+                        enabled: opt.enabled,
+                        visible: opt.visible,
+                        icon_name: opt.icon_name,
+                        icon_data: opt.icon_data,
+                        shortcut: opt.shortcut,
+                        disposition: opt.disposition,
+                    })
+                    .collect(),
+            })
+        }
     }
 }
 

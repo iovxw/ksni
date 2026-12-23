@@ -4,14 +4,14 @@ use ksni::experimental::{menu::*, Event, Tray, TrayMethods, TrayView};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 struct ImeTray {
-    selected_im: usize,
+    selected_im: InputMethod,
     available_ims: Vec<InputMethod>,
     switching_im: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Msg {
-    SelectIm,
+    SelectIm(InputMethod),
     ReloadConfig,
     Exit,
 }
@@ -45,12 +45,12 @@ impl TrayView for ImeTray {
                 Item::Submenu(Submenu {
                     label: "Input Method".into(),
                     submenu: vec![Item::RadioGroup(RadioGroup {
-                        selected: self.selected_im,
-                        select: Some(Msg::SelectIm),
+                        selected: Msg::SelectIm(self.selected_im),
                         options: self
                             .available_ims
                             .iter()
                             .map(|im| RadioItem {
+                                select: Some(Msg::SelectIm(*im)),
                                 label: im.to_string(),
                                 enabled: !self.switching_im,
                                 ..Default::default()
@@ -81,7 +81,7 @@ impl TrayView for ImeTray {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::io::Result<()> {
     let tray = ImeTray {
-        selected_im: 0,
+        selected_im: InputMethod::English,
         available_ims: vec![InputMethod::English, InputMethod::Chinese],
         switching_im: false,
     };
@@ -120,15 +120,13 @@ async fn main() -> std::io::Result<()> {
                 _ => {}
             },
             Some(event) = handle.recv() => match event {
-                Event::OptionSelect {
-                    msg: Msg::SelectIm,
-                    index,
+                Event::ItemClick {
+                    msg: Msg::SelectIm(im),
                     ..
                 } => {
-                    let im = handle
+                    handle
                         .update(|tray| {
                             tray.switching_im = true;
-                            tray.available_ims[index]
                         })
                         .await
                         .expect("tray running");
@@ -143,7 +141,7 @@ async fn main() -> std::io::Result<()> {
                         handle
                             .update(|tray| {
                                 tray.switching_im = false;
-                                tray.selected_im = index;
+                                tray.selected_im = im;
                             })
                             .await;
                         println!("Selected Input Method: {im:?}");

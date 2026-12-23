@@ -9,14 +9,14 @@ struct ImeTray {
     switching_im: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Msg {
     SelectIm(InputMethod),
     ReloadConfig,
     Exit,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum InputMethod {
     English,
     Chinese,

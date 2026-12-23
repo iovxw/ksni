@@ -633,7 +633,7 @@ impl<T> From<RadioGroup<T>> for MenuItem<T> {
 /// Not a menu item, but items of [`RadioGroup`]
 ///
 /// See [`RadioGroup`] for details
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RadioItem {
     /// Text of the item, except that:
     /// -# two consecutive underscore characters "__" are displayed as a
@@ -673,6 +673,21 @@ pub struct RadioItem {
     /// How the menuitem feels the information it's displaying to the
     /// user should be presented.
     pub disposition: Disposition,
+}
+
+impl fmt::Debug for RadioItem {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("RadioItem")
+            .field("label", &self.label)
+            .field("accessible_desc", &self.accessible_desc)
+            .field("enabled", &self.enabled)
+            .field("visible", &self.visible)
+            .field("icon_name", &self.icon_name)
+            .field("icon_data", &format!("<{} bytes>", self.icon_data.len()))
+            .field("shortcut", &self.shortcut)
+            .field("disposition", &self.disposition)
+            .finish()
+    }
 }
 
 impl Default for RadioItem {

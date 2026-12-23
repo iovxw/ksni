@@ -11,7 +11,7 @@
 //! ```no_run
 //! use ksni::experimental::{menu::*, Event, Tray, TrayMethods, TrayView};
 //!
-//! #[derive(Clone, PartialEq)]
+//! #[derive(Clone, PartialEq, Eq, Hash)]
 //! enum Msg {
 //!     Opt(usize),
 //!     Open,
@@ -104,13 +104,15 @@
 pub mod menu;
 
 use std::cell::RefCell;
+use std::hash::Hash;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use crossbeam_queue::ArrayQueue;
+use rustc_hash::FxHashSet;
 
-use crate::compat::Notify;
+use crate::compat::{Mutex, Notify};
 use crate::menu as core_menu;
 use crate::{Category, Error, Icon, Orientation, Status, TextDirection, ToolTip};
 
@@ -405,7 +407,7 @@ pub enum Event<Msg> {
 /// The service polls [`TrayView::view`] to build the current tray state.
 pub trait TrayView {
     /// Message type emitted by menu events.
-    type Msg: Clone + PartialEq + Send + 'static;
+    type Msg: Clone + Eq + Hash + Send + 'static;
 
     /// Replaces the default activate behavior with opening the menu.
     ///
@@ -420,6 +422,106 @@ pub trait TrayView {
     /// The tray service polls this view to update the tray.
     /// Don't do blocking operations inside.
     fn view(&self) -> Tray<Self::Msg>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum EventKind {
+    ItemClick,
+    MenuAboutToShow,
+    MenuOpen,
+    MenuClose,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct EventKey<Msg> {
+    kind: EventKind,
+    msg: Msg,
+}
+
+impl<Msg: Clone> EventKey<Msg> {
+    fn from_event(event: &Event<Msg>) -> Option<Self> {
+        match event {
+            Event::MenuAboutToShow { msg } => Some(Self {
+                kind: EventKind::MenuAboutToShow,
+                msg: msg.clone(),
+            }),
+            Event::MenuOpen { msg } => Some(Self {
+                kind: EventKind::MenuOpen,
+                msg: msg.clone(),
+            }),
+            Event::MenuClose { msg } => Some(Self {
+                kind: EventKind::MenuClose,
+                msg: msg.clone(),
+            }),
+            Event::ItemClick { msg, .. } => Some(Self {
+                kind: EventKind::ItemClick,
+                msg: msg.clone(),
+            }),
+            Event::Activate { .. }
+            | Event::SecondaryActivate { .. }
+            | Event::Scroll { .. }
+            | Event::RootMenuAboutToShow
+            | Event::RootMenuOpen
+            | Event::RootMenuClose
+            | Event::TrayUnavailable { .. }
+            | Event::TrayAvailable => None,
+        }
+    }
+}
+
+fn collect_menu_event_keys<Msg: Clone + Eq + Hash>(
+    items: &[menu::Item<Msg>],
+    keys: &mut FxHashSet<EventKey<Msg>>,
+) {
+    fn insert_event_key<Msg: Clone + Eq + Hash>(
+        keys: &mut FxHashSet<EventKey<Msg>>,
+        kind: EventKind,
+        msg: &Option<Msg>,
+    ) {
+        if let Some(msg) = msg {
+            keys.insert(EventKey {
+                kind,
+                msg: msg.clone(),
+            });
+        }
+    }
+    for item in items {
+        match item {
+            menu::Item::Standard(item) => {
+                if item.enabled && item.visible {
+                    insert_event_key(keys, EventKind::ItemClick, &item.activate);
+                }
+            }
+            menu::Item::Separator => {}
+            menu::Item::Checkmark(item) => {
+                if item.enabled && item.visible {
+                    insert_event_key(keys, EventKind::ItemClick, &item.activate);
+                }
+            }
+            menu::Item::Submenu(item) => {
+                if !item.enabled || !item.visible {
+                    continue;
+                }
+                insert_event_key(keys, EventKind::MenuAboutToShow, &item.about_to_show);
+                insert_event_key(keys, EventKind::MenuOpen, &item.open);
+                insert_event_key(keys, EventKind::MenuClose, &item.close);
+                collect_menu_event_keys(&item.submenu, keys);
+            }
+            menu::Item::RadioGroup(item) => {
+                for opt in &item.options {
+                    if opt.enabled && opt.visible {
+                        insert_event_key(keys, EventKind::ItemClick, &opt.select);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn collect_view_event_keys<Msg: Clone + Eq + Hash>(view: &Tray<Msg>) -> FxHashSet<EventKey<Msg>> {
+    let mut keys = FxHashSet::default();
+    collect_menu_event_keys(&view.menu, &mut keys);
+    keys
 }
 
 struct EventSender<Msg>(Arc<EventQueue<Event<Msg>>>);
@@ -713,6 +815,7 @@ where
 pub struct Handle<T: TrayView> {
     inner: crate::Handle<Inner<T>>,
     events: Arc<EventQueue<Event<T::Msg>>>,
+    allowed_events: Arc<Mutex<FxHashSet<EventKey<T::Msg>>>>,
 }
 
 impl<T: TrayView> Clone for Handle<T> {
@@ -720,6 +823,7 @@ impl<T: TrayView> Clone for Handle<T> {
         Handle {
             inner: self.inner.clone(),
             events: self.events.clone(),
+            allowed_events: self.allowed_events.clone(),
         }
     }
 }
@@ -735,20 +839,35 @@ where
     ///
     /// When the inner queue is full, the oldest event is evicted. So keep polling
     pub async fn recv(&mut self) -> Option<Event<T::Msg>> {
-        self.events.recv().await
+        loop {
+            let event = self.events.recv().await?;
+            let valid = match EventKey::from_event(&event) {
+                Some(key) => self.allowed_events.lock().await.contains(&key),
+                None => true,
+            };
+            if valid {
+                return Some(event);
+            }
+        }
     }
 
     /// Mutates the state and refreshes the tray.
     ///
     /// Returns `None` if the tray service has been shutdown.
     pub async fn update<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
-        self.inner
+        // Serialize event validation with the state and allowed-event update.
+        let mut allowed_events = self.allowed_events.lock().await;
+        let (result, keys) = self
+            .inner
             .update(|inner| {
                 let r = f(&mut inner.state);
                 inner.invalidate_view();
-                r
+                let keys = inner.with_view(collect_view_event_keys);
+                (r, keys)
             })
-            .await
+            .await?;
+        *allowed_events = keys;
+        Some(result)
     }
 
     /// Shutdown the tray service.
@@ -861,11 +980,13 @@ where
     ///
     /// [`disable_dbus_name`]: Self::disable_dbus_name
     pub async fn spawn(self) -> Result<Handle<T>, Error> {
+        let initial_view = self.tray.view();
+        let allowed_events = Arc::new(Mutex::new(collect_view_event_keys(&initial_view)));
         let events = Arc::new(EventQueue::new(EVENT_QUEUE_CAPACITY));
         let inner = Inner {
             state: self.tray,
             events: EventSender(events.clone()),
-            view_cache: RefCell::new(None),
+            view_cache: RefCell::new(Some(initial_view)),
         };
 
         let builder = crate::TrayMethods::disable_dbus_name(inner, !self.own_name)
@@ -875,6 +996,7 @@ where
         Ok(Handle {
             inner: inner_handle,
             events,
+            allowed_events,
         })
     }
 }

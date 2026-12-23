@@ -12,6 +12,30 @@ pub enum Item<Msg> {
     RadioGroup(RadioGroup<Msg>),
 }
 
+impl<Msg> From<StandardItem<Msg>> for Item<Msg> {
+    fn from(item: StandardItem<Msg>) -> Self {
+        Self::Standard(item)
+    }
+}
+
+impl<Msg> From<CheckmarkItem<Msg>> for Item<Msg> {
+    fn from(item: CheckmarkItem<Msg>) -> Self {
+        Self::Checkmark(item)
+    }
+}
+
+impl<Msg> From<Submenu<Msg>> for Item<Msg> {
+    fn from(item: Submenu<Msg>) -> Self {
+        Self::Submenu(item)
+    }
+}
+
+impl<Msg> From<RadioGroup<Msg>> for Item<Msg> {
+    fn from(item: RadioGroup<Msg>) -> Self {
+        Self::RadioGroup(item)
+    }
+}
+
 #[derive(Clone)]
 /// A standard clickable menu item.
 pub struct StandardItem<Msg> {

@@ -284,24 +284,20 @@ impl<Msg> Default for Submenu<Msg> {
 /// A group of mutually-exclusive radio options.
 #[derive(Clone, Debug)]
 pub struct RadioGroup<Msg> {
-    /// Index of the currently selected radio item.
-    pub selected: usize,
-
-    /// Message emitted as [`crate::experimental::Event::OptionSelect`] when an option is selected.
+    /// Message identifying the currently selected radio item.
     ///
-    /// The event includes the selected item's index and, when available, the XDG activation token.
-    /// `None` means no event is emitted.
-    pub select: Option<Msg>,
+    /// The selected item is the first option whose [`RadioItem::select`] equals
+    /// `Some(selected)`. If no option matches, no option is selected.
+    pub selected: Msg,
 
     /// List of radio options.
-    pub options: Vec<RadioItem>,
+    pub options: Vec<RadioItem<Msg>>,
 }
 
-impl<Msg> Default for RadioGroup<Msg> {
+impl<Msg: Default> Default for RadioGroup<Msg> {
     fn default() -> Self {
         Self {
-            selected: 0,
-            select: None,
+            selected: Msg::default(),
             options: Vec::default(),
         }
     }
@@ -309,7 +305,13 @@ impl<Msg> Default for RadioGroup<Msg> {
 
 /// A single option inside a [`RadioGroup`].
 #[derive(Clone, Debug)]
-pub struct RadioItem {
+pub struct RadioItem<Msg> {
+    /// Message identifying this option and emitted as
+    /// [`crate::experimental::Event::ItemClick`] when the option is clicked.
+    ///
+    /// Also used to match [`RadioGroup::selected`]. `None` means this option
+    /// can never be selected and no event is emitted when it is clicked.
+    pub select: Option<Msg>,
     /// Text of the item, except that:
     /// -# two consecutive underscore characters "__" are displayed as a
     /// single underscore,
@@ -350,9 +352,10 @@ pub struct RadioItem {
     pub disposition: crate::menu::Disposition,
 }
 
-impl Default for RadioItem {
+impl<Msg> Default for RadioItem<Msg> {
     fn default() -> Self {
         Self {
+            select: None,
             label: String::default(),
             accessible_desc: String::default(),
             enabled: true,

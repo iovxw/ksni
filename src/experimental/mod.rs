@@ -147,7 +147,7 @@ impl<T> EventQueue<T> {
         self.notify.notify_waiters();
     }
 
-    async fn recv(&self) -> Option<T> {
+    async fn wait_for_event(&self) -> Option<()> {
         loop {
             // Register before checking to avoid a lost wakeup.
             let wait = self.notify.notified();
@@ -156,16 +156,19 @@ impl<T> EventQueue<T> {
                 return None;
             }
 
-            // if another thread sets closed = true at this point
-            // we may still return Some just after the channel has closed
-            // that's fine
-
-            if let Some(event) = self.queue.pop() {
-                return Some(event);
+            if !self.queue.is_empty() {
+                return Some(());
             }
 
             wait.await;
         }
+    }
+
+    fn try_recv(&self) -> Option<T> {
+        if self.closed.load(Ordering::Acquire) {
+            return None;
+        }
+        self.queue.pop()
     }
 }
 
@@ -840,11 +843,18 @@ where
     /// When the inner queue is full, the oldest event is evicted. So keep polling
     pub async fn recv(&mut self) -> Option<Event<T::Msg>> {
         loop {
-            let event = self.events.recv().await?;
+            self.events.wait_for_event().await?;
+            let allowed_events = self.allowed_events.lock().await;
+            let Some(event) = self.events.try_recv() else {
+                continue;
+            };
+            // do not yield after we got event
+            // otherwise this Future is not Drop safe
             let valid = match EventKey::from_event(&event) {
-                Some(key) => self.allowed_events.lock().await.contains(&key),
+                Some(key) => allowed_events.contains(&key),
                 None => true,
             };
+            drop(allowed_events);
             if valid {
                 return Some(event);
             }

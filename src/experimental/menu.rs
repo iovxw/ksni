@@ -3,25 +3,13 @@ use std::fmt;
 pub use crate::menu::{Disposition, TextDirection};
 
 /// Experimental menu item, message-driven.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub enum Item<Msg> {
     Standard(StandardItem<Msg>),
     Separator,
     Checkmark(CheckmarkItem<Msg>),
     Submenu(Submenu<Msg>),
     RadioGroup(RadioGroup<Msg>),
-}
-
-impl<Msg: fmt::Debug> fmt::Debug for Item<Msg> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Item::Standard(item) => f.debug_tuple("Standard").field(item).finish(),
-            Item::Separator => f.write_str("Separator"),
-            Item::Checkmark(item) => f.debug_tuple("Checkmark").field(item).finish(),
-            Item::Submenu(item) => f.debug_tuple("Submenu").field(item).finish(),
-            Item::RadioGroup(item) => f.debug_tuple("RadioGroup").field(item).finish(),
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -294,7 +282,7 @@ impl<Msg> Default for Submenu<Msg> {
 }
 
 /// A group of mutually-exclusive radio options.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct RadioGroup<Msg> {
     /// Index of the currently selected radio item.
     pub selected: usize,
@@ -307,16 +295,6 @@ pub struct RadioGroup<Msg> {
 
     /// List of radio options.
     pub options: Vec<RadioItem>,
-}
-
-impl<Msg: fmt::Debug> fmt::Debug for RadioGroup<Msg> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RadioGroup")
-            .field("selected", &self.selected)
-            .field("select", &self.select)
-            .field("options", &self.options)
-            .finish()
-    }
 }
 
 impl<Msg> Default for RadioGroup<Msg> {

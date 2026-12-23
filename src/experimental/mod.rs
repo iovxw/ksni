@@ -150,7 +150,7 @@ impl<T> EventQueue<T> {
 }
 
 /// A snapshot of the tray's visual state and menu.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Tray<Msg> {
     /// It's a name that should be unique for this application and consistent
     /// between sessions, such as the application name itself.
@@ -306,41 +306,11 @@ impl<Msg> Default for Tray<Msg> {
     }
 }
 
-impl<Msg: std::fmt::Debug> std::fmt::Debug for Tray<Msg> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut d = f.debug_struct("Tray");
-        d.field("id", &self.id)
-            .field("category", &self.category)
-            .field("title", &self.title)
-            .field("status", &self.status)
-            .field("window_id", &self.window_id)
-            .field("icon_theme_path", &self.icon_theme_path)
-            .field("icon_name", &self.icon_name)
-            .field("icon_pixmap", &self.icon_pixmap)
-            .field("overlay_icon_name", &self.overlay_icon_name)
-            .field("overlay_icon_pixmap", &self.overlay_icon_pixmap)
-            .field("attention_icon_name", &self.attention_icon_name)
-            .field("attention_icon_pixmap", &self.attention_icon_pixmap)
-            .field("attention_movie_name", &self.attention_movie_name)
-            .field("tool_tip", &self.tool_tip)
-            .field("text_direction", &self.text_direction)
-            .field("menu", &self.menu);
-        #[cfg(feature = "ayatana")]
-        {
-            d.field("icon_accessible_desc", &self.icon_accessible_desc)
-                .field("attention_accessible_desc", &self.attention_accessible_desc)
-                .field("x_ayatana_label", &self.x_ayatana_label)
-                .field("x_ayatana_label_guide", &self.x_ayatana_label_guide)
-                .field("x_ayatana_ordering_index", &self.x_ayatana_ordering_index);
-        }
-        d.finish()
-    }
-}
-
 /// Events emitted by a tray.
 ///
 /// Menu item events are emitted only when the corresponding menu field was set to `Some(msg)`.
 #[non_exhaustive]
+#[derive(Debug)]
 pub enum Event<Msg> {
     /// The tray item was activated (typically a left click).
     Activate {
@@ -419,59 +389,6 @@ pub enum Event<Msg> {
     },
     /// The tray service became available again after being unavailable.
     TrayAvailable,
-}
-
-impl<Msg: std::fmt::Debug> std::fmt::Debug for Event<Msg> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Event::Activate { x, y, token } => f
-                .debug_struct("Activate")
-                .field("x", x)
-                .field("y", y)
-                .field("token", token)
-                .finish(),
-            Event::SecondaryActivate { x, y, token } => f
-                .debug_struct("SecondaryActivate")
-                .field("x", x)
-                .field("y", y)
-                .field("token", token)
-                .finish(),
-            Event::Scroll {
-                delta,
-                orientation,
-                token,
-            } => f
-                .debug_struct("Scroll")
-                .field("delta", delta)
-                .field("orientation", orientation)
-                .field("token", token)
-                .finish(),
-            Event::RootMenuAboutToShow => f.write_str("RootMenuAboutToShow"),
-            Event::RootMenuOpen => f.write_str("RootMenuOpen"),
-            Event::RootMenuClose => f.write_str("RootMenuClose"),
-            Event::MenuAboutToShow { msg } => {
-                f.debug_struct("MenuAboutToShow").field("msg", msg).finish()
-            }
-            Event::MenuOpen { msg } => f.debug_struct("MenuOpen").field("msg", msg).finish(),
-            Event::MenuClose { msg } => f.debug_struct("MenuClose").field("msg", msg).finish(),
-            Event::ItemClick { msg, token } => f
-                .debug_struct("ItemClick")
-                .field("msg", msg)
-                .field("token", token)
-                .finish(),
-            Event::OptionSelect { msg, index, token } => f
-                .debug_struct("OptionSelect")
-                .field("msg", msg)
-                .field("index", index)
-                .field("token", token)
-                .finish(),
-            Event::TrayUnavailable { reason } => f
-                .debug_struct("TrayUnavailable")
-                .field("reason", reason)
-                .finish(),
-            Event::TrayAvailable => f.write_str("TrayAvailable"),
-        }
-    }
 }
 
 /// A view-driven tray.

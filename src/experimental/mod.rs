@@ -173,11 +173,6 @@ pub struct Tray<Msg> {
     pub icon_theme_path: String,
     /// The StatusNotifierItem can carry an icon that can be used by the
     /// visualization to identify the item.
-    ///
-    /// An icon can either be identified by its Freedesktop-compliant icon
-    /// name, carried by this property or by the icon data itself, carried by
-    /// the property [`Self::icon_pixmap`]. Visualizations are encouraged to
-    /// prefer icon names over icon pixmaps if both are available
     pub icon_name: String,
     /// Carries an ARGB32 binary representation of the icon
     pub icon_pixmap: Vec<Icon>,
@@ -856,31 +851,81 @@ where
         }
     }
 
-    /// Disable owning or watching the freedesktop `StatusNotifierItem-*` D-Bus name.
+    /// Disable owning a D-Bus well-known name (`StatusNotifierItem-PID-ID`) for the tray service
     ///
-    /// Same semantics as [`crate::TrayMethods::disable_dbus_name`].
+    /// This violates the [StatusNotifierItem] specification, but is required in some sandboxed
+    /// environments (e.g., flatpak).
+    ///
+    /// See <https://chromium-review.googlesource.com/c/chromium/src/+/4179380>
+    ///
+    /// To determine whether the application is running in a sandbox, use
+    /// [ashpd::is_sandboxed()](https://docs.rs/ashpd/0.12.0/ashpd/fn.is_sandboxed.html).
+    ///
+    /// # Examples
+    /// ```no_run
+    /// # use ksni::experimental::{Tray, TrayMethods, TrayView};
+    /// # struct MyTray;
+    /// # impl TrayView for MyTray {
+    /// #     type Msg = ();
+    /// #     fn view(&self) -> Tray<()> {
+    /// #         Tray { id: "my_tray".into(), ..Default::default() }
+    /// #     }
+    /// # }
+    /// # async fn test() {
+    /// let handle = MyTray
+    ///     .disable_dbus_name(true)
+    ///     .spawn()
+    ///     .await
+    ///     .expect("system should have a working SNI implementation");
+    /// # }
+    /// ```
+    ///
+    /// [StatusNotifierItem]: https://www.freedesktop.org/wiki/Specifications/StatusNotifierItem/StatusNotifierItem/
     pub fn disable_dbus_name(mut self, disable: bool) -> Self {
         self.own_name = !disable;
         self
     }
 
-    /// Sets how long to wait for an XDG activation token before invoking handlers.
+    /// Set how long to wait for an XDG activation token before an event callback
     ///
-    /// Same semantics as [`crate::TrayMethods::xdg_token_timeout`].
+    /// The default is 20ms. This is sufficient for most cases. Do not set this too high,
+    /// or users will notice a delay when the host does not provide a token.
+    /// When no token arrives in time, callbacks receive `None`.
     pub fn xdg_token_timeout(mut self, timeout: Duration) -> Self {
         self.xdg_token_timeout = timeout;
         self
     }
 
-    /// Assume a StatusNotifierWatcher is already available.
+    /// Assume the system has a working [StatusNotifierItem] implementation
     ///
-    /// Same semantics as [`crate::TrayMethods::assume_sni_available`].
+    /// Useful when your application may start before the desktop environment is fully
+    /// initialized. SNI support is assumed to exist but not to have started yet, so the tray may
+    /// never appear if it is truly absent.
+    ///
+    /// When `true`, an [`Error::NoWatcher`] or an [`Error::NoHost`] does not make [`spawn()`] fail
+    /// immediately. The two error are reported to [`Event::TrayUnavailable`] instead.
+    /// The service stays alive and waits for an SNI, [`Event::TrayAvailable`] is emitted once the
+    /// SNI becomes available.
+    ///
+    /// This option only covers the case where SNI is not up yet. Failures that make SNI impossible,
+    /// such as a missing D-Bus daemon, still make [`spawn()`] fail immediately.
+    ///
+    /// Default is `fasle`.
+    ///
+    /// Use with caution.
+    ///
+    /// [`spawn()`]: Self::spawn
+    /// [StatusNotifierItem]: https://www.freedesktop.org/wiki/Specifications/StatusNotifierItem/StatusNotifierItem/
     pub fn assume_sni_available(mut self, assume_available: bool) -> Self {
         self.assume_sni_available = assume_available;
         self
     }
 
-    /// Spawns the tray service and returns a handle for receiving events and updates.
+    /// Run the tray service in background
+    ///
+    /// If your application will be running in a sandbox, set [`disable_dbus_name`] first
+    ///
+    /// [`disable_dbus_name`]: Self::disable_dbus_name
     pub async fn spawn(self) -> Result<Handle<T>, Error> {
         let events = Arc::new(EventQueue::new(EVENT_QUEUE_CAPACITY));
         let inner = Inner {
@@ -903,30 +948,80 @@ where
 /// Provides methods for [`TrayView`].
 #[allow(async_fn_in_trait)]
 pub trait TrayMethods: TrayView + Sized + Send + 'static {
-    /// Disable owning or watching the freedesktop `StatusNotifierItem-*` D-Bus name.
+    /// Run the tray service in background
     ///
-    /// See [`crate::TrayMethods::disable_dbus_name`] for details.
+    /// If your application will be running in a sandbox, set [`disable_dbus_name`] first
+    ///
+    /// [`disable_dbus_name`]: Self::disable_dbus_name
+    async fn spawn(self) -> Result<Handle<Self>, Error> {
+        TrayServiceBuilder::new(self).spawn().await
+    }
+
+    /// Disable owning a D-Bus well-known name (`StatusNotifierItem-PID-ID`) for the tray service
+    ///
+    /// This violates the [StatusNotifierItem] specification, but is required in some sandboxed
+    /// environments (e.g., flatpak).
+    ///
+    /// See <https://chromium-review.googlesource.com/c/chromium/src/+/4179380>
+    ///
+    /// To determine whether the application is running in a sandbox, use
+    /// [ashpd::is_sandboxed()](https://docs.rs/ashpd/0.12.0/ashpd/fn.is_sandboxed.html).
+    ///
+    /// # Examples
+    /// ```no_run
+    /// # use ksni::experimental::{Tray, TrayMethods, TrayView};
+    /// # struct MyTray;
+    /// # impl TrayView for MyTray {
+    /// #     type Msg = ();
+    /// #     fn view(&self) -> Tray<()> {
+    /// #         Tray { id: "my_tray".into(), ..Default::default() }
+    /// #     }
+    /// # }
+    /// # async fn test() {
+    /// let handle = MyTray
+    ///     .disable_dbus_name(true)
+    ///     .spawn()
+    ///     .await
+    ///     .expect("system should have a working SNI implementation");
+    /// # }
+    /// ```
+    ///
+    /// [StatusNotifierItem]: https://www.freedesktop.org/wiki/Specifications/StatusNotifierItem/StatusNotifierItem/
     fn disable_dbus_name(self, disable: bool) -> TrayServiceBuilder<Self> {
         TrayServiceBuilder::new(self).disable_dbus_name(disable)
     }
 
-    /// Sets how long to wait for an XDG activation token before invoking handlers.
+    /// Set how long to wait for an XDG activation token before an event callback
     ///
-    /// See [`crate::TrayMethods::xdg_token_timeout`] for details.
+    /// The default is 20ms. This is sufficient for most cases. Do not set this too high,
+    /// or users will notice a delay when the host does not provide a token.
+    /// When no token arrives in time, callbacks receive `None`.
     fn xdg_token_timeout(self, timeout: Duration) -> TrayServiceBuilder<Self> {
         TrayServiceBuilder::new(self).xdg_token_timeout(timeout)
     }
 
-    /// Assume a StatusNotifierWatcher is already available.
+    /// Assume the system has a working [StatusNotifierItem] implementation
     ///
-    /// See [`crate::TrayMethods::assume_sni_available`] for details.
+    /// Useful when your application may start before the desktop environment is fully
+    /// initialized. SNI support is assumed to exist but not to have started yet, so the tray may
+    /// never appear if it is truly absent.
+    ///
+    /// When `true`, an [`Error::NoWatcher`] or an [`Error::NoHost`] does not make [`spawn()`] fail
+    /// immediately. The two error are reported to [`Event::TrayUnavailable`] instead.
+    /// The service stays alive and waits for an SNI, [`Event::TrayAvailable`] is emitted once the
+    /// SNI becomes available.
+    ///
+    /// This option only covers the case where SNI is not up yet. Failures that make SNI impossible,
+    /// such as a missing D-Bus daemon, still make [`spawn()`] fail immediately.
+    ///
+    /// Default is `fasle`.
+    ///
+    /// Use with caution.
+    ///
+    /// [`spawn()`]: Self::spawn
+    /// [StatusNotifierItem]: https://www.freedesktop.org/wiki/Specifications/StatusNotifierItem/StatusNotifierItem/
     fn assume_sni_available(self, assume_available: bool) -> TrayServiceBuilder<Self> {
         TrayServiceBuilder::new(self).assume_sni_available(assume_available)
-    }
-
-    /// Spawns the tray service.
-    async fn spawn(self) -> Result<Handle<Self>, Error> {
-        TrayServiceBuilder::new(self).spawn().await
     }
 }
 

@@ -81,6 +81,7 @@
 //! # Notes
 //!
 //! - Menu callbacks with `Some(msg)` emit an [`Event`]. `None` means no [`Event`] is emitted.
+//! - Tray never refreshed automatically. Call [`Handle::update`] after receiving an event to update the state and refresh the tray.
 
 pub mod menu;
 
@@ -176,8 +177,7 @@ pub struct Tray<Msg> {
     /// An icon can either be identified by its Freedesktop-compliant icon
     /// name, carried by this property or by the icon data itself, carried by
     /// the property [`Self::icon_pixmap`]. Visualizations are encouraged to
-    /// prefer icon names over icon pixmaps if both are available (FIXME: still
-    /// not very defined: could be the other way around)
+    /// prefer icon names over icon pixmaps if both are available
     pub icon_name: String,
     /// Carries an ARGB32 binary representation of the icon
     pub icon_pixmap: Vec<Icon>,
@@ -558,9 +558,8 @@ where
             activate: Box::new(move |inner: &mut Inner<T>, token| {
                 if let Some(msg) = item.activate.clone() {
                     inner.send(Event::ItemClick { msg, token });
-                } else {
-                    core_menu::mark_default();
                 }
+                core_menu::mark_default();
             }),
         }),
         menu::Item::Separator => core_menu::MenuItem::Separator,
@@ -577,9 +576,8 @@ where
             activate: Box::new(move |inner: &mut Inner<T>, token| {
                 if let Some(msg) = item.activate.clone() {
                     inner.send(Event::ItemClick { msg, token });
-                } else {
-                    core_menu::mark_default();
                 }
+                core_menu::mark_default();
             }),
         }),
         menu::Item::Submenu(item) => {
@@ -598,23 +596,20 @@ where
                 about_to_show: Box::new(move |inner: &mut Inner<T>| {
                     if let Some(msg) = about_to_show_msg.clone() {
                         inner.send(Event::MenuAboutToShow { msg });
-                    } else {
-                        core_menu::mark_default();
                     }
+                    core_menu::mark_default();
                 }),
                 open: Box::new(move |inner: &mut Inner<T>| {
                     if let Some(msg) = open_msg.clone() {
                         inner.send(Event::MenuOpen { msg });
-                    } else {
-                        core_menu::mark_default();
                     }
+                    core_menu::mark_default();
                 }),
                 close: Box::new(move |inner: &mut Inner<T>| {
                     if let Some(msg) = close_msg.clone() {
                         inner.send(Event::MenuClose { msg });
-                    } else {
-                        core_menu::mark_default();
                     }
+                    core_menu::mark_default();
                 }),
                 submenu: convert_menu::<T>(item.submenu),
             })
@@ -624,9 +619,8 @@ where
             select: Box::new(move |inner: &mut Inner<T>, index, token| {
                 if let Some(msg) = item.select.clone() {
                     inner.send(Event::OptionSelect { msg, index, token });
-                } else {
-                    core_menu::mark_default();
                 }
+                core_menu::mark_default();
             }),
             options: item
                 .options
@@ -654,10 +648,12 @@ where
 
     fn activate(&mut self, x: i32, y: i32, token: Option<String>) {
         self.send(Event::Activate { x, y, token });
+        crate::mark_default::<crate::tray_hook::Activate>();
     }
 
     fn secondary_activate(&mut self, x: i32, y: i32, token: Option<String>) {
         self.send(Event::SecondaryActivate { x, y, token });
+        crate::mark_default::<crate::tray_hook::SecondaryActivate>();
     }
 
     fn scroll(&mut self, delta: i32, orientation: Orientation, token: Option<String>) {
@@ -666,6 +662,7 @@ where
             orientation,
             token,
         });
+        crate::mark_default::<crate::tray_hook::Scroll>();
     }
 
     fn id(&self) -> String {
@@ -735,14 +732,17 @@ where
 
     fn menu_about_to_show(&mut self) {
         self.send(Event::RootMenuAboutToShow);
+        crate::mark_default::<crate::tray_hook::MenuAboutToShow>();
     }
 
     fn menu_open(&mut self) {
         self.send(Event::RootMenuOpen);
+        crate::mark_default::<crate::tray_hook::MenuOpen>();
     }
 
     fn menu_close(&mut self) {
         self.send(Event::RootMenuClose);
+        crate::mark_default::<crate::tray_hook::MenuClose>();
     }
 
     fn tray_unavailable(&self, reason: Error) -> bool {

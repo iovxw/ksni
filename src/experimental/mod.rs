@@ -867,17 +867,16 @@ where
     pub async fn update<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
         // Serialize event validation with the state and allowed-event update.
         let mut allowed_events = self.allowed_events.lock().await;
-        let (result, keys) = self
-            .inner
-            .update(|inner| {
-                let r = f(&mut inner.state);
-                inner.invalidate_view();
-                let keys = inner.with_view(collect_view_event_keys);
-                (r, keys)
-            })
-            .await?;
-        *allowed_events = keys;
-        Some(result)
+        Some(
+            self.inner
+                .update(|inner| {
+                    let r = f(&mut inner.state);
+                    inner.invalidate_view();
+                    *allowed_events = inner.with_view(collect_view_event_keys);
+                    r
+                })
+                .await?,
+        )
     }
 
     /// Shutdown the tray service.

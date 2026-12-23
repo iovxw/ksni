@@ -42,7 +42,7 @@ impl TrayView for ImeTray {
             title: "Fake IME".into(),
             icon_name: "keyboard".into(),
             menu: vec![
-                Item::Submenu(Submenu {
+                Submenu {
                     label: "Input Method".into(),
                     submenu: vec![Item::RadioGroup(RadioGroup {
                         selected: Msg::SelectIm(self.selected_im),
@@ -58,20 +58,23 @@ impl TrayView for ImeTray {
                             .collect(),
                     })],
                     ..Default::default()
-                }),
+                }
+                .into(),
                 Item::Separator,
-                Item::Standard(StandardItem {
+                StandardItem {
                     label: "Reload config".into(),
                     icon_name: "reload".into(),
                     activate: Some(Msg::ReloadConfig),
                     ..Default::default()
-                }),
-                Item::Standard(StandardItem {
+                }
+                .into(),
+                StandardItem {
                     label: "Exit".into(),
                     icon_name: "application-exit".into(),
                     activate: Some(Msg::Exit),
                     ..Default::default()
-                }),
+                }
+                .into(),
             ],
             ..Default::default()
         }

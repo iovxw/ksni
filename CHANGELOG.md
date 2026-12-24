@@ -1,4 +1,4 @@
-# v0.4.0
+# 0.4.0 (2026-12-24)
 
 BREAKING CHANGES
 
@@ -10,9 +10,11 @@ BREAKING CHANGES
 - `OfflineReason`
   - now use `Error`
 - `node` feature and `menu::Node`
+- `TrayMethods::spawn_without_dbus_name`
+  - Deprecated in since v0.3.3
 
 ## Changed
-- zbus 6
+- zbus 5 -> 6
 - The two runtimes, `tokio` and `zruntime` can now be enabled together and are selected automatically at runtime:
   - Tokio when tokio is running, otherwise zruntime
 - Event callbacks now receive the XDG activation token directly as an `Option<String>` parameter:

@@ -567,22 +567,6 @@ pub trait TrayMethods: Tray + private::Sealed {
         TrayServiceBuilder::new(self).spawn().await
     }
 
-    #[doc(hidden)]
-    #[deprecated(
-        note = "use `disable_dbus_name(true).spawn()` instead",
-        since = "0.3.4"
-    )]
-    /// Run the tray service in background, but without a dbus well-known name
-    ///
-    /// This violates the [StatusNotifierItem] specification, but is required in some sandboxed
-    /// environments (e.g., flatpak).
-    ///
-    /// See <https://chromium-review.googlesource.com/c/chromium/src/+/4179380>
-    ///
-    /// [StatusNotifierItem]: https://www.freedesktop.org/wiki/Specifications/StatusNotifierItem/StatusNotifierItem/
-    async fn spawn_without_dbus_name(self) -> Result<Handle<Self>, Error> {
-        self.disable_dbus_name(true).spawn().await
-    }
 
     /// Disable owning a D-Bus well-known name (`StatusNotifierItem-PID-ID`) for the tray service
     ///
@@ -653,8 +637,6 @@ impl<T: Tray> TrayMethods for T {}
 fn _assert_tray_methods_returned_future_is_send<T: Tray + Clone>(x: T) {
     fn assert_send<T: Send>(_: T) {}
     assert_send(x.clone().spawn());
-    #[allow(deprecated)]
-    assert_send(x.clone().spawn_without_dbus_name());
 }
 
 mod private {

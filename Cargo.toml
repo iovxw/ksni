@@ -41,11 +41,11 @@ futures-channel = { version = "0.3", optional = true }
 task-local = { version = "0.1", optional = true }
 
 [dev-dependencies]
-# zbus 5's tokio feature switched on `process` and `rt-multi-thread` for us;
-# zbus 6 does not.
 tokio = { version = "1", features = ["process", "rt-multi-thread"] }
 futures-executor = "0.3"
 macro_rules_attribute = "0.2"
+smol = "2"
+smol-macros = "0.1"
 image = "0.25"
 zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
 ashpd = { version = "0.14", default-features = false, features = ["async-io"]}
@@ -57,7 +57,7 @@ name = "async"
 required-features = ["tokio"]
 doc-scrape-examples = true
 [[example]]
-name = "async_zruntime"
+name = "async_smol"
 required-features = ["zruntime"]
 doc-scrape-examples = false
 [[example]]

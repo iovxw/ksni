@@ -1,4 +1,6 @@
 use ksni::TrayMethods; // provides the spawn method
+use macro_rules_attribute::apply;
+use smol_macros::main;
 
 #[derive(Debug)]
 struct MyTray {
@@ -89,21 +91,17 @@ impl ksni::Tray for MyTray {
     }
 }
 
-fn main() {
-    zruntime::block_on(async {
-        let tray = MyTray {
-            selected_option: 0,
-            checked: false,
-        };
-        let handle = tray.spawn().await.unwrap();
+#[apply(main!)]
+async fn main() {
+    let tray = MyTray {
+        selected_option: 0,
+        checked: false,
+    };
+    let handle = tray.spawn().await.unwrap();
 
-        zruntime::SharedRuntime::current()
-            .expect("a zruntime for this thread")
-            .sleep(std::time::Duration::from_secs(5))
-            .await;
-        // We can modify the tray
-        handle.update(|tray: &mut MyTray| tray.checked = true).await;
-        // Run forever
-        std::future::pending().await
-    })
+    smol::Timer::after(std::time::Duration::from_secs(5)).await;
+    // We can modify the tray
+    handle.update(|tray: &mut MyTray| tray.checked = true).await;
+    // Run forever
+    std::future::pending().await
 }

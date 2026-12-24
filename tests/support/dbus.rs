@@ -131,7 +131,7 @@ pub fn wait_until(timeout: Duration, condition: impl Fn() -> bool, description: 
 }
 
 pub struct SignalWaiter {
-    rx: mpsc::Receiver<Option<Message>>,
+    rx: mpsc::Receiver<Message>,
     context: String,
 }
 
@@ -140,7 +140,20 @@ impl SignalWaiter {
         self.rx
             .recv_timeout(timeout)
             .unwrap_or_else(|_| panic!("timed out waiting for {}", self.context))
-            .unwrap_or_else(|| panic!("signal stream ended for {}", self.context))
+    }
+
+    pub fn wait_n(self, count: usize, timeout: Duration) -> Vec<Message> {
+        let deadline = Instant::now() + timeout;
+        let mut messages = Vec::with_capacity(count);
+        for _ in 0..count {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            messages.push(
+                self.rx
+                    .recv_timeout(remaining)
+                    .unwrap_or_else(|_| panic!("timed out waiting for {}", self.context)),
+            );
+        }
+        messages
     }
 
     #[cfg(feature = "ayatana")]
@@ -151,8 +164,7 @@ impl SignalWaiter {
     /// a signal actually arrives.
     pub fn expect_no_signal(self, timeout: Duration) {
         match self.rx.recv_timeout(timeout) {
-            Ok(Some(msg)) => panic!("unexpected signal {}: {:?}", self.context, msg.body()),
-            Ok(None) => (),
+            Ok(msg) => panic!("unexpected signal {}: {:?}", self.context, msg.body()),
             Err(_) => (),
         }
     }
@@ -177,7 +189,7 @@ pub fn spawn_filtered_signal_waiter(
     let destination = destination.to_string();
     let context = format!("{interface}.{signal_name}");
     let (ready_tx, ready_rx) = mpsc::sync_channel(1);
-    let (message_tx, message_rx) = mpsc::sync_channel(1);
+    let (message_tx, message_rx) = mpsc::channel();
     std::thread::spawn(move || {
         let connection = session_connection();
         let proxy = Proxy::new(&connection, destination.as_str(), path, interface)
@@ -192,7 +204,11 @@ pub fn spawn_filtered_signal_waiter(
         ready_tx
             .send(())
             .expect("signal waiter should notify readiness");
-        let _ = message_tx.send(signals.next());
+        for signal in signals.by_ref() {
+            if message_tx.send(signal).is_err() {
+                break;
+            }
+        }
     });
     ready_rx
         .recv_timeout(DEFAULT_TIMEOUT)

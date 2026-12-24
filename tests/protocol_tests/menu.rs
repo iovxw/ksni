@@ -830,6 +830,140 @@ fn wait_for_submenu_id(watcher: &Watcher, label: &str) -> (String, i32) {
     }
 }
 
+pub fn submenu_layout_update_workaround<E: Env>() {
+    let env = E::new();
+    let watcher = Watcher::start(true, None);
+
+    struct Tray {
+        more_extra: bool,
+        more_empty: bool,
+        empty_extra: bool,
+    }
+
+    impl ksni::Tray for Tray {
+        fn id(&self) -> String {
+            "submenu-layout-update-workaround".into()
+        }
+
+        fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+            use ksni::menu::*;
+            let mut more = Vec::new();
+            if !self.more_empty {
+                more.push(
+                    StandardItem {
+                        label: "Child".into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
+            if self.more_extra {
+                more.push(
+                    StandardItem {
+                        label: "Extra".into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
+
+            let mut empty = Vec::new();
+            if self.empty_extra {
+                empty.push(
+                    StandardItem {
+                        label: "Empty child".into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
+
+            vec![
+                Submenu {
+                    label: "More".into(),
+                    submenu: more,
+                    ..Default::default()
+                }
+                .into(),
+                Submenu {
+                    label: "Empty".into(),
+                    submenu: empty,
+                    ..Default::default()
+                }
+                .into(),
+            ]
+        }
+    }
+
+    let handle = env
+        .spawn_tray(
+            Tray {
+                more_extra: false,
+                more_empty: false,
+                empty_extra: false,
+            },
+            SpawnOptions::default(),
+        )
+        .expect("tray should start");
+    let (service_name, more_id) = wait_for_submenu_id(&watcher, "More");
+    let (empty_service_name, empty_id) = wait_for_submenu_id(&watcher, "Empty");
+    assert_eq!(service_name, empty_service_name);
+
+    let connection = session_connection();
+    let proxy = menu_proxy(&connection, &service_name);
+
+    // libdbusmenu-lxqt and libdbusmenu-qt enable the workaround by their
+    // initial GetLayout(0, 1).
+    let _: (u32, LayoutTuple) = proxy
+        .call("GetLayout", &(0_i32, 1_i32, Vec::<String>::new()))
+        .unwrap();
+
+    // First non-empty submenu update after AboutToShow is sent twice.
+    let _: bool = proxy.call("AboutToShow", &(more_id,)).unwrap();
+    let updates = spawn_signal_waiter(&service_name, MENU_PATH, MENU_INTERFACE, "LayoutUpdated");
+    env.update_tray(&handle, |tray| {
+        tray.more_extra = true;
+    })
+    .expect("tray should still be alive for layout updates");
+    let updates = updates.wait_n(2, DEFAULT_TIMEOUT);
+    let bodies: Vec<(u32, i32)> = updates.into_iter().map(message_body).collect();
+    assert_eq!(bodies[0].1, more_id);
+    assert_eq!(bodies[1], bodies[0]);
+
+    // An empty submenu keeps the pending double send until it becomes non-empty.
+    let _: bool = proxy.call("AboutToShow", &(empty_id,)).unwrap();
+    let updates = spawn_signal_waiter(&service_name, MENU_PATH, MENU_INTERFACE, "LayoutUpdated");
+    env.update_tray(&handle, |tray| {
+        tray.empty_extra = true;
+    })
+    .expect("tray should still be alive for layout updates");
+    let updates = updates.wait_n(2, DEFAULT_TIMEOUT);
+    let bodies: Vec<(u32, i32)> = updates.into_iter().map(message_body).collect();
+    assert_eq!(bodies[0].1, empty_id);
+    assert_eq!(bodies[1], bodies[0]);
+
+    // Non-empty -> empty -> non-empty enters the empty branch again.
+    env.update_tray(&handle, |tray| {
+        tray.more_extra = false;
+        tray.more_empty = true;
+    })
+    .expect("tray should still be alive for layout updates");
+    let _: bool = proxy.call("AboutToShow", &(more_id,)).unwrap();
+    let updates = spawn_signal_waiter(&service_name, MENU_PATH, MENU_INTERFACE, "LayoutUpdated");
+    env.update_tray(&handle, |tray| {
+        tray.more_empty = false;
+        tray.more_extra = true;
+    })
+    .expect("tray should still be alive for layout updates");
+    let updates = updates.wait_n(2, DEFAULT_TIMEOUT);
+    let bodies: Vec<(u32, i32)> = updates.into_iter().map(message_body).collect();
+    assert_eq!(bodies[0].1, more_id);
+    assert_eq!(bodies[1], bodies[0]);
+
+    env.shutdown_tray(&handle);
+    watcher.close();
+}
+
 pub fn submenu_about_to_show_dynamic<E: Env>() {
     let env = E::new();
     let watcher = Watcher::start(true, None);

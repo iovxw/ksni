@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use futures_util::{future::Either, stream, StreamExt};
 use pastey::paste;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use zbus::fdo::DBusProxy;
 use zbus::object_server::SignalEmitter;
 use zbus::Connection;
@@ -259,6 +259,15 @@ pub(crate) struct State<T> {
     next_item_id: i32,
     prop_monitor: PropertiesMonitor,
     pub revision: u32,
+    /// Workaround for libdbusmenu-qt and libdbusmenu-lxqt dropping the first
+    /// `LayoutUpdated` of a submenu. It is only enabled after observing the
+    /// importer's initial `GetLayout(0, 1)` request, so other hosts are not
+    /// affected.
+    layout_workaround_enabled: bool,
+    /// Submenus that have already received an `AboutToShow`.
+    seen_about_to_show_ids: FxHashSet<i32>,
+    /// Submenus whose next `LayoutUpdated` must be sent twice.
+    pending_double_layout_ids: FxHashSet<i32>,
 }
 
 struct MenuItemEntry<T> {
@@ -317,6 +326,9 @@ impl<T: Tray> Service<T> {
                 next_item_id,
                 prop_monitor,
                 revision: 0,
+                layout_workaround_enabled: false,
+                seen_about_to_show_ids: FxHashSet::default(),
+                pending_double_layout_ids: FxHashSet::default(),
             })),
             context: Context::new(xdg_token_timeout),
         }
@@ -492,8 +504,23 @@ impl<T: Tray> State<T> {
             }
             if layout_updated {
                 for &parent in &diff.changed_parents {
-                    DbusMenu::<T>::layout_updated(menu_obj.signal_emitter(), self.revision, parent)
+                    // libdbusmenu-qt and libdbusmenu-lxqt remember the id of
+                    // a submenu refreshed by `AboutToShow` and ignore the
+                    // next `LayoutUpdated` for it. The first signal consumes
+                    // that stale id, the second one delivers the update.
+                    // https://github.com/lxqt/libdbusmenu-lxqt/pull/39
+                    // https://bugs.kde.org/show_bug.cgi?id=530280
+                    let double = self.layout_workaround_enabled
+                        && self.pending_double_layout_ids.remove(&parent);
+                    let count = if double { 2 } else { 1 };
+                    for _ in 0..count {
+                        DbusMenu::<T>::layout_updated(
+                            menu_obj.signal_emitter(),
+                            self.revision,
+                            parent,
+                        )
                         .await?;
+                    }
                 }
             }
         }
@@ -650,6 +677,14 @@ fn match_children<T>(
 
 // dbus methods
 impl<T: Tray> State<T> {
+    /// libdbusmenu-qt and libdbusmenu-lxqt initially call `GetLayout(0, 1)`.
+    /// Enable the layout workaround only after observing that request.
+    pub(crate) fn note_get_layout(&mut self, parent_id: i32, recursion_depth: i32) {
+        if parent_id == 0 && recursion_depth == 1 {
+            self.layout_workaround_enabled = true;
+        }
+    }
+
     /// Build a menu tree from flattened menu
     /// Return None if parent_id not found
     pub fn build_layout(
@@ -854,6 +889,20 @@ impl<T: Tray> State<T> {
             if crate::menu::run_hook(|| (entry.item.on_about_to_show)(&mut self.tray)) {
                 self.update_properties(conn).await?;
                 self.update_menu(conn, true).await?;
+            }
+            if self.layout_workaround_enabled {
+                // libdbusmenu-qt and libdbusmenu-lxqt re-add the id after
+                // every `AboutToShow` while their local submenu is empty, so
+                // an empty submenu has to keep the next update doubled until
+                // it becomes non-empty.
+                let is_empty = self
+                    .menu
+                    .get(&id)
+                    .is_some_and(|entry| entry.children.is_empty());
+                let is_first = self.seen_about_to_show_ids.insert(id);
+                if is_empty || is_first {
+                    self.pending_double_layout_ids.insert(id);
+                }
             }
             Ok(true)
         }

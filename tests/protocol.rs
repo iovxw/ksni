@@ -114,6 +114,7 @@ protocol_suites! {
         about_to_show_implemented_counter,
         about_to_show_not_implemented_counter,
         submenu_about_to_show_dynamic,
+        submenu_layout_update_workaround,
         submenu_about_to_show_group,
         submenu_about_to_show_not_implemented_counter,
         submenu_open_close_not_implemented_counter,

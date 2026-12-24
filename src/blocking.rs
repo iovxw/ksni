@@ -20,7 +20,6 @@ pub trait TrayMethods: Tray + private::Sealed {
         TrayServiceBuilder::new(self).spawn()
     }
 
-
     /// Disable owning a D-Bus well-known name (`StatusNotifierItem-PID-ID`) for the tray service
     ///
     /// This violates the [StatusNotifierItem] specification, but is required in some sandboxed

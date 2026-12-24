@@ -24,17 +24,18 @@ zruntime = [
     "dep:futures-channel",
     "dep:task-local",
     "zbus/default-rt",
+    "futures-util/async-await-macro",
 ]
 
 [dependencies]
 crossbeam-queue = "0.3"
 pastey = "0.2"
-futures-util = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 rustc-hash = "2"
 zbus = { version = "6", default-features = false, features = ["proxy", "service"] }
 serde = { version = "1", features = ["derive"] }
 
-tokio = { version = "1", features = ["rt", "macros", "time"], optional = true }
+tokio = { version = "1", default-features = false, features = ["rt", "macros", "sync", "time"], optional = true }
 
 zruntime = { version = "0.2", default-features = false, features = ["runtime", "helper", "lock"], optional = true }
 futures-channel = { version = "0.3", optional = true }

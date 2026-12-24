@@ -13,14 +13,13 @@
 //!
 //! #[derive(Clone, PartialEq, Eq, Hash)]
 //! enum Msg {
-//!     Opt(usize),
+//!     Select(usize),
 //!     Open,
 //!     Quit,
 //! }
 //!
 //! struct MyTray {
-//!     // use Msg as ID
-//!     selected: Msg,
+//!     selected: usize,
 //! }
 //!
 //! impl TrayView for MyTray {
@@ -38,15 +37,15 @@
 //!                     ..Default::default()
 //!                 }),
 //!                 Item::RadioGroup(RadioGroup {
-//!                     selected: self.selected.clone(),
+//!                     selected: Msg::Select(self.selected),
 //!                     options: vec![
 //!                         RadioItem {
-//!                             select: Some(Msg::Opt(0)),
+//!                             select: Some(Msg::Select(0)),
 //!                             label: "A".into(),
 //!                             ..Default::default()
 //!                         },
 //!                         RadioItem {
-//!                             select: Some(Msg::Opt(1)),
+//!                             select: Some(Msg::Select(1)),
 //!                             label: "B".into(),
 //!                             ..Default::default()
 //!                         },
@@ -67,17 +66,17 @@
 //! #[tokio::main(flavor = "current_thread")]
 //! async fn main() -> Result<(), ksni::Error> {
 //!     let mut handle = MyTray {
-//!         selected: Msg::Opt(0),
+//!         selected: 0,
 //!     }
 //!     .spawn()
 //!     .await?;
 //!     while let Some(event) = handle.recv().await {
 //!         match event {
 //!             Event::ItemClick {
-//!                 msg: msg @ Msg::Opt(_),
+//!                 msg: Msg::Select(n),
 //!                 ..
 //!             } => {
-//!                 handle.update(|t| t.selected = msg).await;
+//!                 handle.update(|t| t.selected = n).await;
 //!             }
 //!             Event::ItemClick {
 //!                 msg: Msg::Open,

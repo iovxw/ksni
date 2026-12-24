@@ -95,33 +95,34 @@ async fn main() -> std::io::Result<()> {
         .unwrap();
 
     let mut stdin = stdin_lines();
+    print_prompt();
     loop {
-        println!("0. Exit, 1. Add a Japanese Input Method");
-        print!("Please choose:\n> ");
-        std::io::stdout().flush().unwrap();
         tokio::select! {
-            Some(line) = stdin.recv() => match &*line {
-                "0" => break Ok(()),
-                "1" => {
-                    let added = handle
-                        .update(|tray| {
-                            if tray.available_ims.contains(&InputMethod::Japanese) {
-                                false
-                            } else {
-                                tray.available_ims.push(InputMethod::Japanese);
-                                true
-                            }
-                        })
-                        .await
-                        .expect("tray running");
-                    if added {
-                        println!("Done");
-                    } else {
-                        println!("Already added");
+            Some(line) = stdin.recv() => {
+                match &*line {
+                    "0" => break Ok(()),
+                    "1" => {
+                        let added = handle
+                            .update(|tray| {
+                                if tray.available_ims.contains(&InputMethod::Japanese) {
+                                    false
+                                } else {
+                                    tray.available_ims.push(InputMethod::Japanese);
+                                    true
+                                }
+                            })
+                            .await
+                            .expect("tray running");
+                        if added {
+                            println!("Done");
+                        } else {
+                            println!("Already added");
+                        }
                     }
+                    _ => {}
                 }
-                _ => {}
-            },
+                print_prompt();
+            }
             Some(event) = handle.recv() => match event {
                 Event::ItemClick {
                     msg: Msg::SelectIm(im),
@@ -172,6 +173,12 @@ async fn main() -> std::io::Result<()> {
             else => break Ok(()),
         }
     }
+}
+
+fn print_prompt() {
+    println!("0. Exit, 1. Add a Japanese Input Method");
+    print!("Please choose:\n> ");
+    std::io::stdout().flush().unwrap();
 }
 
 // tokio::io::stdin are not for interactive uses

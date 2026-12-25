@@ -7,14 +7,16 @@ BREAKING CHANGES
   - Token now passed as a parameter.
 - `async-io` feature
   - Replaced by `zruntime`, which is the new default runtime used by zbus
+    - We switched to it too to minimize dependencies
+    - No migration is needed beyond changing the feature name
 - `OfflineReason`
   - now use `Error`
 - `node` feature and `menu::Node`
 - `TrayMethods::spawn_without_dbus_name`
-  - Deprecated in since v0.3.3
+  - Deprecated since v0.3.3
 
 ## Changed
-- zbus 5 -> 6
+- zbus 5 -> 6 (#48) by @jmortlock
 - The two runtimes, `tokio` and `zruntime` can now be enabled together and are selected automatically at runtime:
   - Tokio when tokio is running, otherwise zruntime
 - Event callbacks now receive the XDG activation token directly as an `Option<String>` parameter:
@@ -36,8 +38,10 @@ BREAKING CHANGES
   - The old behavior was a workaround for some broken hosts, they are fixed now
 
 ## Added
-- `accessible_desc` on `StandardItem`, `CheckmarkItem`, `SubMenu` and `RadioItem`, so screen readers can describe an item beyond its label
-- `xdg_token_timeout` on `TrayMethods` and `TrayServiceBuilder` (async and blocking) to configure how long event callbacks wait for an XDG activation token. Defaults to 20ms.
+- `accessible_desc` on `StandardItem`, `CheckmarkItem`, `SubMenu` and `RadioItem` (#49) by @puneetx
+  - So screen readers can describe an item beyond its label
+- `xdg_token_timeout` on `TrayMethods` and `TrayServiceBuilder` (async and blocking)
+  - To configure how long event callbacks wait for an XDG activation token. Defaults to 20ms.
 - `Tray::menu_open` `Tray::menu_close` `Submenu::open` `Submenu::close` 
 - `Submenu::about_to_show`
 

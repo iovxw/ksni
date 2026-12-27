@@ -964,6 +964,350 @@ pub fn submenu_layout_update_workaround<E: Env>() {
     watcher.close();
 }
 
+pub fn gtk_item_rebuild_workaround<E: Env>() {
+    let env = E::new();
+    let watcher = Watcher::start(true, None);
+
+    #[derive(Clone)]
+    struct Tray {
+        extra: bool,
+    }
+
+    impl ksni::Tray for Tray {
+        fn id(&self) -> String {
+            "gtk-item-rebuild-workaround".into()
+        }
+
+        fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+            use ksni::menu::*;
+            let mut children = vec![StandardItem {
+                label: "Child".into(),
+                ..Default::default()
+            }
+            .into()];
+            if self.extra {
+                children.push(
+                    StandardItem {
+                        label: "Extra".into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
+            vec![
+                StandardItem {
+                    label: "Open".into(),
+                    ..Default::default()
+                }
+                .into(),
+                Submenu {
+                    label: "More".into(),
+                    submenu: children,
+                    ..Default::default()
+                }
+                .into(),
+                Submenu {
+                    label: "Other".into(),
+                    submenu: vec![StandardItem {
+                        label: "OtherChild".into(),
+                        ..Default::default()
+                    }
+                    .into()],
+                    ..Default::default()
+                }
+                .into(),
+            ]
+        }
+    }
+
+    let handle = env
+        .spawn_tray(Tray { extra: false }, SpawnOptions::default())
+        .expect("tray should start");
+    let service_name = wait_for_item_registration(&watcher, DEFAULT_TIMEOUT);
+    let connection = session_connection();
+    let proxy = menu_proxy(&connection, &service_name);
+    let layout_properties = || {
+        [
+            "type",
+            "label",
+            "visible",
+            "enabled",
+            "children-display",
+            "accessible-desc",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>()
+    };
+
+    fn collect_descendant_ids(node: &crate::support::dbus::LayoutNode) -> Vec<i32> {
+        fn walk(node: &crate::support::dbus::LayoutNode, ids: &mut Vec<i32>) {
+            ids.push(node.id);
+            for child in &node.children {
+                walk(child, ids);
+            }
+        }
+
+        let mut ids = Vec::new();
+        for child in &node.children {
+            walk(child, &mut ids);
+        }
+        ids.sort_unstable();
+        ids
+    }
+
+    fn assert_no_type_property(node: &crate::support::dbus::LayoutNode) {
+        assert!(!node.properties.contains_key("type"), "id {}", node.id);
+        for child in &node.children {
+            assert_no_type_property(child);
+        }
+    }
+
+    fn assert_sentinel_updates(
+        updated_props: &[(i32, HashMap<String, OwnedVariant>)],
+        removed_props: &[(i32, Vec<String>)],
+        expected_ids: &[i32],
+    ) {
+        assert!(removed_props.is_empty());
+        assert_eq!(
+            updated_props.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            expected_ids
+        );
+        for (_, props) in updated_props {
+            assert_eq!(props.len(), 1);
+            let item_type: String = props
+                .get("type")
+                .expect("sentinel type should be present")
+                .clone()
+                .try_into()
+                .unwrap();
+            assert_eq!(item_type, "x-ksni-rebuild");
+        }
+    }
+
+    // Detection arms the workaround, but the initial reply itself must not
+    // trigger a rebuild before AboutToShow.
+    let initial_updated = spawn_signal_waiter(
+        &service_name,
+        MENU_PATH,
+        MENU_INTERFACE,
+        "ItemsPropertiesUpdated",
+    );
+    let initial_layout_updated =
+        spawn_signal_waiter(&service_name, MENU_PATH, MENU_INTERFACE, "LayoutUpdated");
+    let (revision, layout): (u32, LayoutTuple) = proxy
+        .call("GetLayout", &(0_i32, -1_i32, layout_properties()))
+        .unwrap();
+    initial_updated.expect_no_signal(std::time::Duration::from_millis(100));
+    initial_layout_updated.expect_no_signal(std::time::Duration::from_millis(100));
+    let layout = decode_layout(layout);
+    let more = find_layout_by_label(&layout, "More").expect("More submenu should exist");
+    let more_id = more.id;
+    let more_child_ids = collect_descendant_ids(more);
+    assert_eq!(more_child_ids.len(), 1);
+    let other = find_layout_by_label(&layout, "Other").expect("Other submenu should exist");
+    let other_id = other.id;
+    let other_child_ids = collect_descendant_ids(other);
+    assert_eq!(other_child_ids.len(), 1);
+
+    // A leaf item does not consume the pending rebuild of any submenu.
+    let open_id = find_layout_by_label(&layout, "Open")
+        .expect("Open item should exist")
+        .id;
+    let updated = spawn_signal_waiter(
+        &service_name,
+        MENU_PATH,
+        MENU_INTERFACE,
+        "ItemsPropertiesUpdated",
+    );
+    let layout_updated =
+        spawn_signal_waiter(&service_name, MENU_PATH, MENU_INTERFACE, "LayoutUpdated");
+    let _: bool = proxy.call("AboutToShow", &(open_id,)).unwrap();
+    updated.expect_no_signal(std::time::Duration::from_millis(100));
+    layout_updated.expect_no_signal(std::time::Duration::from_millis(100));
+
+    // Rebuild only the requested submenu's descendants on AboutToShow. The
+    // submenu itself is left in place so its GtkMenu is preserved.
+    let updated = spawn_signal_waiter(
+        &service_name,
+        MENU_PATH,
+        MENU_INTERFACE,
+        "ItemsPropertiesUpdated",
+    );
+    let layout_updated =
+        spawn_signal_waiter(&service_name, MENU_PATH, MENU_INTERFACE, "LayoutUpdated");
+    let _: bool = proxy.call("AboutToShow", &(more_id,)).unwrap();
+
+    let (updated_props, removed_props): (
+        Vec<(i32, HashMap<String, OwnedVariant>)>,
+        Vec<(i32, Vec<String>)>,
+    ) = message_body(updated.wait(DEFAULT_TIMEOUT));
+    assert_sentinel_updates(&updated_props, &removed_props, &more_child_ids);
+    let (rebuild_revision, parent): (u32, i32) = message_body(layout_updated.wait(DEFAULT_TIMEOUT));
+    assert_eq!(parent, 0);
+    assert_eq!(rebuild_revision, revision.wrapping_add(1));
+
+    // The sentinel only exists in the signal; normal menu data is unchanged.
+    let (_, layout): (u32, LayoutTuple) = proxy
+        .call("GetLayout", &(0_i32, -1_i32, layout_properties()))
+        .unwrap();
+    assert_no_type_property(&decode_layout(layout));
+
+    // Repeating AboutToShow for the same layout does not rebuild again.
+    let updated = spawn_signal_waiter(
+        &service_name,
+        MENU_PATH,
+        MENU_INTERFACE,
+        "ItemsPropertiesUpdated",
+    );
+    let layout_updated =
+        spawn_signal_waiter(&service_name, MENU_PATH, MENU_INTERFACE, "LayoutUpdated");
+    let _: bool = proxy.call("AboutToShow", &(more_id,)).unwrap();
+    updated.expect_no_signal(std::time::Duration::from_millis(100));
+    layout_updated.expect_no_signal(std::time::Duration::from_millis(100));
+
+    // The other submenu remains pending and rebuilds independently.
+    let updated = spawn_signal_waiter(
+        &service_name,
+        MENU_PATH,
+        MENU_INTERFACE,
+        "ItemsPropertiesUpdated",
+    );
+    let layout_updated =
+        spawn_signal_waiter(&service_name, MENU_PATH, MENU_INTERFACE, "LayoutUpdated");
+    let _: bool = proxy.call("AboutToShow", &(other_id,)).unwrap();
+    let (updated_props, removed_props): (
+        Vec<(i32, HashMap<String, OwnedVariant>)>,
+        Vec<(i32, Vec<String>)>,
+    ) = message_body(updated.wait(DEFAULT_TIMEOUT));
+    assert_sentinel_updates(&updated_props, &removed_props, &other_child_ids);
+    let (other_revision, parent): (u32, i32) = message_body(layout_updated.wait(DEFAULT_TIMEOUT));
+    assert_eq!(parent, 0);
+    assert_eq!(other_revision, rebuild_revision.wrapping_add(1));
+    let rebuild_revision = other_revision;
+
+    // Root AboutToShow is not handled by the GTK submenu workaround.
+    let updated = spawn_signal_waiter(
+        &service_name,
+        MENU_PATH,
+        MENU_INTERFACE,
+        "ItemsPropertiesUpdated",
+    );
+    let layout_updated =
+        spawn_signal_waiter(&service_name, MENU_PATH, MENU_INTERFACE, "LayoutUpdated");
+    let _: bool = proxy.call("AboutToShow", &(0_i32,)).unwrap();
+    updated.expect_no_signal(std::time::Duration::from_millis(100));
+    layout_updated.expect_no_signal(std::time::Duration::from_millis(100));
+
+    // A real layout update clears rebuilt state for changed submenus.
+    let changed = spawn_signal_waiter(&service_name, MENU_PATH, MENU_INTERFACE, "LayoutUpdated");
+    env.update_tray(&handle, |tray| tray.extra = true)
+        .expect("tray should still be alive for layout updates");
+    let (update_revision, _): (u32, i32) = message_body(changed.wait(DEFAULT_TIMEOUT));
+    assert_eq!(update_revision, rebuild_revision.wrapping_add(1));
+
+    let (_, layout): (u32, LayoutTuple) = proxy
+        .call("GetLayout", &(0_i32, -1_i32, layout_properties()))
+        .unwrap();
+    let layout = decode_layout(layout);
+    let more_child_ids = collect_descendant_ids(
+        find_layout_by_label(&layout, "More").expect("More submenu should still exist"),
+    );
+    assert_eq!(more_child_ids.len(), 2);
+
+    let updated = spawn_signal_waiter(
+        &service_name,
+        MENU_PATH,
+        MENU_INTERFACE,
+        "ItemsPropertiesUpdated",
+    );
+    let layout_updated =
+        spawn_signal_waiter(&service_name, MENU_PATH, MENU_INTERFACE, "LayoutUpdated");
+    let _: bool = proxy.call("AboutToShow", &(more_id,)).unwrap();
+    let (updated_props, removed_props): (
+        Vec<(i32, HashMap<String, OwnedVariant>)>,
+        Vec<(i32, Vec<String>)>,
+    ) = message_body(updated.wait(DEFAULT_TIMEOUT));
+    assert_sentinel_updates(&updated_props, &removed_props, &more_child_ids);
+    let (more_rebuild_revision, parent): (u32, i32) =
+        message_body(layout_updated.wait(DEFAULT_TIMEOUT));
+    assert_eq!(parent, 0);
+    assert_eq!(more_rebuild_revision, update_revision.wrapping_add(1));
+
+    // Other submenu layout did not change, so it stays marked as rebuilt.
+    let updated = spawn_signal_waiter(
+        &service_name,
+        MENU_PATH,
+        MENU_INTERFACE,
+        "ItemsPropertiesUpdated",
+    );
+    let layout_updated =
+        spawn_signal_waiter(&service_name, MENU_PATH, MENU_INTERFACE, "LayoutUpdated");
+    let _: bool = proxy.call("AboutToShow", &(other_id,)).unwrap();
+    updated.expect_no_signal(std::time::Duration::from_millis(100));
+    layout_updated.expect_no_signal(std::time::Duration::from_millis(100));
+
+    env.shutdown_tray(&handle);
+    watcher.close();
+}
+
+pub fn gtk_item_rebuild_workaround_without_submenu<E: Env>() {
+    let env = E::new();
+    let watcher = Watcher::start(true, None);
+
+    struct Tray;
+
+    impl ksni::Tray for Tray {
+        fn id(&self) -> String {
+            "gtk-item-rebuild-workaround-without-submenu".into()
+        }
+
+        fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+            vec![StandardItem {
+                label: "Open".into(),
+                ..Default::default()
+            }
+            .into()]
+        }
+    }
+
+    let handle = env
+        .spawn_tray(Tray, SpawnOptions::default())
+        .expect("tray should start");
+    let service_name = wait_for_item_registration(&watcher, DEFAULT_TIMEOUT);
+    let connection = session_connection();
+    let proxy = menu_proxy(&connection, &service_name);
+    let layout_properties = [
+        "type",
+        "label",
+        "visible",
+        "enabled",
+        "children-display",
+        "accessible-desc",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect::<Vec<_>>();
+
+    let updated = spawn_signal_waiter(
+        &service_name,
+        MENU_PATH,
+        MENU_INTERFACE,
+        "ItemsPropertiesUpdated",
+    );
+    let layout_updated =
+        spawn_signal_waiter(&service_name, MENU_PATH, MENU_INTERFACE, "LayoutUpdated");
+    let _: (u32, LayoutTuple) = proxy
+        .call("GetLayout", &(0_i32, -1_i32, layout_properties))
+        .unwrap();
+    let _: bool = proxy.call("AboutToShow", &(0_i32,)).unwrap();
+    updated.expect_no_signal(std::time::Duration::from_millis(100));
+    layout_updated.expect_no_signal(std::time::Duration::from_millis(100));
+
+    env.shutdown_tray(&handle);
+    watcher.close();
+}
+
 pub fn submenu_about_to_show_dynamic<E: Env>() {
     let env = E::new();
     let watcher = Watcher::start(true, None);

@@ -587,19 +587,18 @@ impl<T: Tray> DbusMenu<T> {
     ) -> zbus::fdo::Result<(u32, Layout)> {
         self.0
             .lock_state(async |state| {
-                let tree = state.build_layout(
-                    parent_id,
-                    if recursion_depth < 0 {
-                        None
-                    } else {
-                        Some(recursion_depth as usize)
-                    },
-                    &property_filter,
-                );
-                if tree.is_some() {
-                    state.note_get_layout(parent_id, recursion_depth);
-                }
-                tree.map(|tree| (state.revision, tree))
+                state.enable_workarounds(parent_id, recursion_depth, &property_filter);
+                state
+                    .build_layout(
+                        parent_id,
+                        if recursion_depth < 0 {
+                            None
+                        } else {
+                            Some(recursion_depth as usize)
+                        },
+                        &property_filter,
+                    )
+                    .map(|tree| (state.revision, tree))
                     .ok_or_else(|| zbus::fdo::Error::InvalidArgs("parentId not found".to_string()))
             })
             .await

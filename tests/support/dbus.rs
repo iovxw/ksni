@@ -156,7 +156,6 @@ impl SignalWaiter {
         messages
     }
 
-    #[cfg(feature = "ayatana")]
     /// Assert that **no** signal arrives within `timeout`.
     ///
     /// Unlike [`wait`](Self::wait), this does **not** panic on timeout – a

@@ -115,6 +115,8 @@ protocol_suites! {
         about_to_show_not_implemented_counter,
         submenu_about_to_show_dynamic,
         submenu_layout_update_workaround,
+        gtk_item_rebuild_workaround,
+        gtk_item_rebuild_workaround_without_submenu,
         submenu_about_to_show_group,
         submenu_about_to_show_not_implemented_counter,
         submenu_open_close_not_implemented_counter,

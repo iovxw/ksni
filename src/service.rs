@@ -263,17 +263,38 @@ pub(crate) struct State<T> {
     /// `LayoutUpdated` of a submenu. It is only enabled after observing the
     /// importer's initial `GetLayout(0, 1)` request, so other hosts are not
     /// affected.
-    layout_workaround_enabled: bool,
+    /// https://github.com/lxqt/libdbusmenu-lxqt/pull/39
+    /// https://bugs.kde.org/show_bug.cgi?id=530280
+    qt_double_layout_workaround_enabled: bool,
     /// Submenus that have already received an `AboutToShow`.
-    seen_about_to_show_ids: FxHashSet<i32>,
+    qt_seen_about_to_show_ids: FxHashSet<i32>,
     /// Submenus whose next `LayoutUpdated` must be sent twice.
-    pending_double_layout_ids: FxHashSet<i32>,
+    pending_qt_double_layout_ids: FxHashSet<i32>,
+    /// Workaround for libdbusmenu-glib/libdbusmenu-gtk assuming that replies to
+    /// concurrent `GetGroupProperties` calls arrive in request order. D-Bus does
+    /// not guarantee this; if a child's reply is arrived before its parent's,
+    /// the child may be dropped.
+    /// Enabled after observing libdbusmenu's initial
+    /// `GetLayout(0, -1, <fixed property list>)` request.
+    gtk_item_rebuild_workaround_enabled: bool,
+    /// Submenus whose direct children have already been rebuilt for the current
+    /// menu incarnation.
+    gtk_rebuilt_submenu_ids: FxHashSet<i32>,
 }
 
 struct MenuItemEntry<T> {
     item: menu::RawMenuItem<T>,
     /// Child ids in display order.
     children: Vec<i32>,
+}
+
+fn gtk_rebuild_child_ids<T>(menu: &FxHashMap<i32, MenuItemEntry<T>>, id: i32) -> Vec<i32> {
+    let mut ids = menu
+        .get(&id)
+        .map(|entry| entry.children.clone())
+        .unwrap_or_default();
+    ids.sort_unstable();
+    ids
 }
 
 pub(crate) struct Service<T> {
@@ -326,9 +347,11 @@ impl<T: Tray> Service<T> {
                 next_item_id,
                 prop_monitor,
                 revision: 0,
-                layout_workaround_enabled: false,
-                seen_about_to_show_ids: FxHashSet::default(),
-                pending_double_layout_ids: FxHashSet::default(),
+                qt_double_layout_workaround_enabled: false,
+                qt_seen_about_to_show_ids: FxHashSet::default(),
+                pending_qt_double_layout_ids: FxHashSet::default(),
+                gtk_item_rebuild_workaround_enabled: false,
+                gtk_rebuilt_submenu_ids: FxHashSet::default(),
             })),
             context: Context::new(xdg_token_timeout),
         }
@@ -487,6 +510,13 @@ impl<T: Tray> State<T> {
 
         if layout_updated {
             self.revision = self.revision.wrapping_add(1);
+            if self.gtk_item_rebuild_workaround_enabled {
+                for &parent in &diff.changed_parents {
+                    self.gtk_rebuilt_submenu_ids.remove(&parent);
+                }
+                self.gtk_rebuilt_submenu_ids
+                    .retain(|id| diff.menu.contains_key(id));
+            }
         }
 
         if emit_signals && (layout_updated || prop_updated) {
@@ -510,8 +540,8 @@ impl<T: Tray> State<T> {
                     // that stale id, the second one delivers the update.
                     // https://github.com/lxqt/libdbusmenu-lxqt/pull/39
                     // https://bugs.kde.org/show_bug.cgi?id=530280
-                    let double = self.layout_workaround_enabled
-                        && self.pending_double_layout_ids.remove(&parent);
+                    let double = self.qt_double_layout_workaround_enabled
+                        && self.pending_qt_double_layout_ids.remove(&parent);
                     let count = if double { 2 } else { 1 };
                     for _ in 0..count {
                         DbusMenu::<T>::layout_updated(
@@ -677,11 +707,42 @@ fn match_children<T>(
 
 // dbus methods
 impl<T: Tray> State<T> {
-    /// libdbusmenu-qt and libdbusmenu-lxqt initially call `GetLayout(0, 1)`.
-    /// Enable the layout workaround only after observing that request.
-    pub(crate) fn note_get_layout(&mut self, parent_id: i32, recursion_depth: i32) {
+    pub(crate) fn enable_workarounds(
+        &mut self,
+        parent_id: i32,
+        recursion_depth: i32,
+        property_filter: &menu::PropertyFilter,
+    ) {
+        // libdbusmenu-qt and libdbusmenu-lxqt initially call `GetLayout(0, 1)`.
+        // Enable the double-layout workaround only after observing that request.
+        // https://github.com/lxqt/libdbusmenu-lxqt/pull/39
+        // https://bugs.kde.org/show_bug.cgi?id=530280
         if parent_id == 0 && recursion_depth == 1 {
-            self.layout_workaround_enabled = true;
+            self.qt_double_layout_workaround_enabled = true;
+            return;
+        }
+
+        // libdbusmenu-glib/libdbusmenu-gtk always starts with a
+        // GetLayout(parentId = 0, recursionDepth = -1,
+        //           propertyNames = ["type", "label", "visible", "enabled",
+        //                            "children-display", "accessible-desc"])
+        // Use that request to detect it
+        // https://github.com/iovxw/ksni/issues/65
+        let expected = menu::PropertySet::empty()
+            + menu::MenuProperty::Type
+            + menu::MenuProperty::Label
+            + menu::MenuProperty::Visible
+            + menu::MenuProperty::Enabled
+            + menu::MenuProperty::ChildrenDisplay
+            + menu::MenuProperty::AccessibleDesc;
+
+        if parent_id == 0
+            && recursion_depth == -1
+            && property_filter.unknown.is_empty()
+            && property_filter.valid == expected
+        {
+            self.gtk_item_rebuild_workaround_enabled = true;
+            return;
         }
     }
 
@@ -868,6 +929,46 @@ impl<T: Tray> State<T> {
         Ok(not_found_ids)
     }
 
+    /// Make libdbusmenu-glib recreate the direct children of a submenu while
+    /// keeping their ids. Changing the cached `type` to a temporary sentinel
+    /// makes the client's layout recycling check fail, so it realizes the items
+    /// again in the already built submenu. The target submenu itself is left
+    /// untouched so its `GtkMenu` is not destroyed.
+    ///
+    /// https://github.com/iovxw/ksni/issues/65
+    async fn rebuild_gtk_items(&mut self, conn: &Connection, id: i32) -> zbus::Result<()> {
+        let mut updated_ids = gtk_rebuild_child_ids(&self.menu, id);
+        updated_ids.sort_unstable();
+        updated_ids.dedup();
+        if updated_ids.is_empty() {
+            return Ok(());
+        }
+
+        let mut props = FxHashMap::default();
+        props.insert(
+            menu::MenuProperty::Type,
+            OwnedVariant::from(zbus::Str::from_static("x-ksni-rebuild")),
+        );
+        let updated_props = updated_ids
+            .into_iter()
+            .map(|id| (id, props.clone()))
+            .collect();
+
+        let menu_obj = conn
+            .object_server()
+            .interface::<_, DbusMenu<T>>(MENU_PATH)
+            .await?;
+        DbusMenu::<T>::items_properties_updated(
+            menu_obj.signal_emitter(),
+            updated_props,
+            Vec::new(),
+        )
+        .await?;
+        self.revision = self.revision.wrapping_add(1);
+        DbusMenu::<T>::layout_updated(menu_obj.signal_emitter(), self.revision, 0).await?;
+        Ok(())
+    }
+
     /// Return `false` if item not found
     pub async fn run_about2show_hook(
         &mut self,
@@ -881,7 +982,6 @@ impl<T: Tray> State<T> {
                 self.update_properties(conn).await?;
                 self.update_menu(conn, true).await?;
             }
-            Ok(true)
         } else {
             let Some(entry) = self.menu.get(&id) else {
                 return Ok(false);
@@ -890,22 +990,35 @@ impl<T: Tray> State<T> {
                 self.update_properties(conn).await?;
                 self.update_menu(conn, true).await?;
             }
-            if self.layout_workaround_enabled {
+            if self.qt_double_layout_workaround_enabled {
                 // libdbusmenu-qt and libdbusmenu-lxqt re-add the id after
                 // every `AboutToShow` while their local submenu is empty, so
                 // an empty submenu has to keep the next update doubled until
                 // it becomes non-empty.
+                // https://github.com/lxqt/libdbusmenu-lxqt/pull/39
+                // https://bugs.kde.org/show_bug.cgi?id=530280
                 let is_empty = self
                     .menu
                     .get(&id)
                     .is_some_and(|entry| entry.children.is_empty());
-                let is_first = self.seen_about_to_show_ids.insert(id);
+                let is_first = self.qt_seen_about_to_show_ids.insert(id);
                 if is_empty || is_first {
-                    self.pending_double_layout_ids.insert(id);
+                    self.pending_qt_double_layout_ids.insert(id);
                 }
             }
-            Ok(true)
+            // only submenu need this workaround
+            if self.gtk_item_rebuild_workaround_enabled
+                && !self.gtk_rebuilt_submenu_ids.contains(&id)
+                && self
+                    .menu
+                    .get(&id)
+                    .is_some_and(|entry| !entry.children.is_empty())
+            {
+                self.rebuild_gtk_items(conn, id).await?;
+                self.gtk_rebuilt_submenu_ids.insert(id);
+            }
         }
+        Ok(true)
     }
 
     pub async fn call_activate(
@@ -1190,6 +1303,55 @@ mod tests {
         assert!(service
             .get_menu_item(len, &PropertyFilter::default())
             .is_none());
+    }
+
+    #[test]
+    fn gtk_workaround_requires_initial_layout_property_set() {
+        const PROPS: [&str; 6] = [
+            "type",
+            "label",
+            "visible",
+            "enabled",
+            "children-display",
+            "accessible-desc",
+        ];
+        let valid = || PropertyFilter::from_names(PROPS);
+        let mut reordered = PROPS;
+        reordered.swap(0, 1);
+        let mut extra = PROPS.map(str::to_owned).to_vec();
+        extra.push("icon-name".into());
+        let mut unknown = extra.clone();
+        unknown.push("unknown-property".into());
+        let mut missing = PROPS.map(str::to_owned).to_vec();
+        missing.pop();
+        let invalid_cases = [
+            (1, -1, valid()),
+            (0, 0, valid()),
+            (0, -2, valid()),
+            (0, -1, PropertyFilter::from_names(&extra)),
+            (0, -1, PropertyFilter::from_names(&unknown)),
+            (0, -1, PropertyFilter::from_names(&missing)),
+            (0, -1, PropertyFilter::default()),
+        ];
+
+        for (parent_id, recursion_depth, property_filter) in invalid_cases {
+            let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
+            let mut service = blocking_lock_service(&service);
+            service.enable_workarounds(parent_id, recursion_depth, &property_filter);
+            assert!(!service.gtk_item_rebuild_workaround_enabled);
+            assert!(service.gtk_rebuilt_submenu_ids.is_empty());
+        }
+
+        // Property order is not significant: PropertyFilter normalizes it.
+        let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
+        let mut service = blocking_lock_service(&service);
+        service.enable_workarounds(0, -1, &PropertyFilter::from_names(reordered));
+        assert!(service.gtk_item_rebuild_workaround_enabled);
+        assert!(service.gtk_rebuilt_submenu_ids.is_empty());
+
+        service.gtk_rebuilt_submenu_ids.insert(1);
+        service.enable_workarounds(0, -1, &valid());
+        assert_eq!(service.gtk_rebuilt_submenu_ids, [1].into_iter().collect());
     }
 
     #[test]

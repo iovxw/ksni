@@ -277,9 +277,9 @@ pub(crate) struct State<T> {
     /// Enabled after observing libdbusmenu's initial
     /// `GetLayout(0, -1, <fixed property list>)` request.
     gtk_item_rebuild_workaround_enabled: bool,
-    /// Submenus whose direct children have already been rebuilt for the current
-    /// menu incarnation.
-    gtk_rebuilt_submenu_ids: FxHashSet<i32>,
+    /// Submenus whose direct children have not yet been rebuilt by the GTK
+    /// reply-order workaround.
+    pending_gtk_submenu_ids: FxHashSet<i32>,
 }
 
 struct MenuItemEntry<T> {
@@ -351,7 +351,7 @@ impl<T: Tray> Service<T> {
                 qt_seen_about_to_show_ids: FxHashSet::default(),
                 pending_qt_double_layout_ids: FxHashSet::default(),
                 gtk_item_rebuild_workaround_enabled: false,
-                gtk_rebuilt_submenu_ids: FxHashSet::default(),
+                pending_gtk_submenu_ids: FxHashSet::default(),
             })),
             context: Context::new(xdg_token_timeout),
         }
@@ -511,11 +511,13 @@ impl<T: Tray> State<T> {
         if layout_updated {
             self.revision = self.revision.wrapping_add(1);
             if self.gtk_item_rebuild_workaround_enabled {
-                for &parent in &diff.changed_parents {
-                    self.gtk_rebuilt_submenu_ids.remove(&parent);
-                }
-                self.gtk_rebuilt_submenu_ids
+                self.pending_gtk_submenu_ids
                     .retain(|id| diff.menu.contains_key(id));
+                for (&id, entry) in &diff.menu {
+                    if id != 0 && entry.item.is_submenu() && !self.menu.contains_key(&id) {
+                        self.pending_gtk_submenu_ids.insert(id);
+                    }
+                }
             }
         }
 
@@ -750,8 +752,15 @@ impl<T: Tray> State<T> {
             && property_filter.unknown.is_empty()
             && property_filter.valid == expected
             && !single_thread_runtime()
+            && !self.gtk_item_rebuild_workaround_enabled
         {
             self.gtk_item_rebuild_workaround_enabled = true;
+            self.pending_gtk_submenu_ids.extend(
+                self.menu
+                    .iter()
+                    .filter(|(&id, entry)| id != 0 && entry.item.is_submenu())
+                    .map(|(&id, _)| id),
+            );
             return;
         }
     }
@@ -942,14 +951,11 @@ impl<T: Tray> State<T> {
     /// Make libdbusmenu-glib recreate the direct children of a submenu while
     /// keeping their ids. Changing the cached `type` to a temporary sentinel
     /// makes the client's layout recycling check fail, so it realizes the items
-    /// again in the already built submenu. The target submenu itself is left
-    /// untouched so its `GtkMenu` is not destroyed.
+    /// again in the already built submenu.
     ///
     /// https://github.com/iovxw/ksni/issues/65
     async fn rebuild_gtk_items(&mut self, conn: &Connection, id: i32) -> zbus::Result<()> {
-        let mut updated_ids = gtk_rebuild_child_ids(&self.menu, id);
-        updated_ids.sort_unstable();
-        updated_ids.dedup();
+        let updated_ids = gtk_rebuild_child_ids(&self.menu, id);
         if updated_ids.is_empty() {
             return Ok(());
         }
@@ -1018,14 +1024,10 @@ impl<T: Tray> State<T> {
             }
             // only submenu need this workaround
             if self.gtk_item_rebuild_workaround_enabled
-                && !self.gtk_rebuilt_submenu_ids.contains(&id)
-                && self
-                    .menu
-                    .get(&id)
-                    .is_some_and(|entry| !entry.children.is_empty())
+                && self.pending_gtk_submenu_ids.contains(&id)
             {
                 self.rebuild_gtk_items(conn, id).await?;
-                self.gtk_rebuilt_submenu_ids.insert(id);
+                self.pending_gtk_submenu_ids.remove(&id);
             }
         }
         Ok(true)
@@ -1347,7 +1349,7 @@ mod tests {
             let mut service = blocking_lock_service(&service);
             service.enable_workarounds(parent_id, recursion_depth, &property_filter);
             assert!(!service.gtk_item_rebuild_workaround_enabled);
-            assert!(service.gtk_rebuilt_submenu_ids.is_empty());
+            assert!(service.pending_gtk_submenu_ids.is_empty());
         }
 
         #[cfg(feature = "tokio")]

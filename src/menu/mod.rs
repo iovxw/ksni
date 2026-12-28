@@ -1043,6 +1043,10 @@ impl<T> fmt::Debug for RawMenuItem<T> {
 }
 
 impl<T> RawMenuItem<T> {
+    pub(crate) fn is_submenu(&self) -> bool {
+        self.is_submenu
+    }
+
     /// Whether two items are the very same menu entry.
     ///
     /// Only the fields that describe *what* the entry is are compared. The

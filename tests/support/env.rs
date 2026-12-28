@@ -32,6 +32,9 @@ pub trait Env: Sized + 'static {
 
     fn new() -> Self;
 
+    /// Whether the tray service runs on a multi-threaded runtime.
+    fn is_multi_thread_runtime() -> bool;
+
     fn spawn_tray<T: Tray>(
         &self,
         tray: T,
@@ -155,25 +158,40 @@ fn new_watcher_state(
 }
 
 #[cfg(feature = "tokio")]
-pub struct TokioEnv {
+pub struct TokioEnv<const MULTI_THREAD: bool> {
     handle: tokio::runtime::Handle,
 }
 
 #[cfg(feature = "tokio")]
-impl Env for TokioEnv {
+pub type TokioSingleEnv = TokioEnv<false>;
+
+#[cfg(feature = "tokio")]
+pub type TokioMultiEnv = TokioEnv<true>;
+
+#[cfg(feature = "tokio")]
+impl<const MULTI_THREAD: bool> Env for TokioEnv<MULTI_THREAD> {
     type Handle<T: Tray> = ksni::Handle<T>;
 
     fn new() -> Self {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("tokio runtime should start");
+        let mut builder = if MULTI_THREAD {
+            tokio::runtime::Builder::new_multi_thread()
+        } else {
+            tokio::runtime::Builder::new_current_thread()
+        };
+        builder.enable_all();
+        if MULTI_THREAD {
+            builder.worker_threads(2);
+        }
+        let runtime = builder.build().expect("tokio runtime should start");
         let handle = runtime.handle().clone();
         std::thread::spawn(move || {
             runtime.block_on(std::future::pending::<()>());
         });
         Self { handle }
+    }
+
+    fn is_multi_thread_runtime() -> bool {
+        MULTI_THREAD
     }
 
     fn spawn_tray<T: Tray>(
@@ -238,6 +256,10 @@ impl Env for CommonEnv {
         Self
     }
 
+    fn is_multi_thread_runtime() -> bool {
+        false
+    }
+
     fn spawn_tray<T: Tray>(
         &self,
         tray: T,
@@ -283,6 +305,10 @@ impl Env for BlockingEnv {
 
     fn new() -> Self {
         Self
+    }
+
+    fn is_multi_thread_runtime() -> bool {
+        false
     }
 
     fn spawn_tray<T: Tray>(

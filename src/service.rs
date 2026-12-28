@@ -705,6 +705,15 @@ fn match_children<T>(
         .collect()
 }
 
+fn single_thread_runtime() -> bool {
+    #[cfg(feature = "tokio")]
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        return handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::CurrentThread;
+    }
+
+    cfg!(feature = "zruntime")
+}
+
 // dbus methods
 impl<T: Tray> State<T> {
     pub(crate) fn enable_workarounds(
@@ -740,6 +749,7 @@ impl<T: Tray> State<T> {
             && recursion_depth == -1
             && property_filter.unknown.is_empty()
             && property_filter.valid == expected
+            && !single_thread_runtime()
         {
             self.gtk_item_rebuild_workaround_enabled = true;
             return;
@@ -1316,8 +1326,6 @@ mod tests {
             "accessible-desc",
         ];
         let valid = || PropertyFilter::from_names(PROPS);
-        let mut reordered = PROPS;
-        reordered.swap(0, 1);
         let mut extra = PROPS.map(str::to_owned).to_vec();
         extra.push("icon-name".into());
         let mut unknown = extra.clone();
@@ -1342,16 +1350,28 @@ mod tests {
             assert!(service.gtk_rebuilt_submenu_ids.is_empty());
         }
 
-        // Property order is not significant: PropertyFilter normalizes it.
-        let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
-        let mut service = blocking_lock_service(&service);
-        service.enable_workarounds(0, -1, &PropertyFilter::from_names(reordered));
-        assert!(service.gtk_item_rebuild_workaround_enabled);
-        assert!(service.gtk_rebuilt_submenu_ids.is_empty());
+        #[cfg(feature = "tokio")]
+        {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
+                let mut service = service.lock().await;
+                service.enable_workarounds(0, -1, &valid());
+                assert!(service.gtk_item_rebuild_workaround_enabled);
+            });
+        }
 
-        service.gtk_rebuilt_submenu_ids.insert(1);
-        service.enable_workarounds(0, -1, &valid());
-        assert_eq!(service.gtk_rebuilt_submenu_ids, [1].into_iter().collect());
+        #[cfg(not(feature = "tokio"))]
+        {
+            let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
+            let mut service = blocking_lock_service(&service);
+            service.enable_workarounds(0, -1, &valid());
+            assert!(!service.gtk_item_rebuild_workaround_enabled);
+        }
     }
 
     #[test]

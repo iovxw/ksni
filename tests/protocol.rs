@@ -64,7 +64,9 @@ macro_rules! protocol_suites {
 protocol_suites! {
     suites {
         #[cfg(feature = "tokio")]
-        tokio_suite: crate::protocol_tests::TokioEnv,
+        tokio_single_suite: crate::protocol_tests::TokioSingleEnv,
+        #[cfg(feature = "tokio")]
+        tokio_multi_suite: crate::protocol_tests::TokioMultiEnv,
         #[cfg(feature = "zruntime")]
         common_suite: crate::protocol_tests::CommonEnv,
         #[cfg(feature = "blocking")]

@@ -965,13 +965,7 @@ pub fn submenu_layout_update_workaround<E: Env>() {
 }
 
 pub fn gtk_item_rebuild_workaround<E: Env>() {
-    #[cfg(feature = "tokio")]
-    let enabled = tokio::runtime::Handle::try_current()
-        .map(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
-        .unwrap_or(false);
-    #[cfg(not(feature = "tokio"))]
-    let enabled = false;
-    if !enabled {
+    if !E::is_multi_thread_runtime() {
         return;
     }
 
@@ -1262,6 +1256,10 @@ pub fn gtk_item_rebuild_workaround<E: Env>() {
 }
 
 pub fn gtk_item_rebuild_workaround_without_submenu<E: Env>() {
+    if !E::is_multi_thread_runtime() {
+        return;
+    }
+
     let env = E::new();
     let watcher = Watcher::start(true, None);
 

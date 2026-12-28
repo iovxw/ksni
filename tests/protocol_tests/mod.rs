@@ -30,4 +30,4 @@ pub use crate::support::env::BlockingEnv;
 #[cfg(feature = "zruntime")]
 pub use crate::support::env::CommonEnv;
 #[cfg(feature = "tokio")]
-pub use crate::support::env::TokioEnv;
+pub use crate::support::env::{TokioMultiEnv, TokioSingleEnv};

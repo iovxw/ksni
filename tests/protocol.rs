@@ -118,6 +118,8 @@ protocol_suites! {
         submenu_about_to_show_dynamic,
         submenu_layout_update_workaround,
         gtk_item_rebuild_workaround,
+        gtk_item_rebuild_preserves_repaired_nested_submenus,
+        gtk_item_rebuild_applies_pending_layout_updates,
         gtk_item_rebuild_workaround_without_submenu,
         submenu_about_to_show_group,
         submenu_about_to_show_not_implemented_counter,

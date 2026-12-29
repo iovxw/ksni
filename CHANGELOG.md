@@ -1,3 +1,8 @@
+# 0.4.1 (unreleased)
+
+## Fixed
+- Add a workaround for missing submenu items in libdbusmenu-gtk (#65)
+
 # 0.4.0 (2026-12-24)
 
 BREAKING CHANGES

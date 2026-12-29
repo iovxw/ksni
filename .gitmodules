@@ -61,3 +61,6 @@
 [submodule "reference/libdbusmenu-lxqt"]
 	path = reference/libdbusmenu-lxqt
 	url = https://github.com/lxqt/libdbusmenu-lxqt
+[submodule "reference/vala-panel-appmenu"]
+	path = reference/vala-panel-appmenu
+	url = https://gitlab.com/vala-panel-project/vala-panel-appmenu

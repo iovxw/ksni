@@ -129,14 +129,14 @@ ksni uses [Tokio] by default, but can be runtime-agnostic by enabling the "[zrun
 
 ```toml
 [dependencies]
-ksni = { version = "0.3", features = ["zruntime"] }
+ksni = { version = "0.4", features = ["zruntime"] }
 ```
 
 If you don't use Tokio at all, disable the default features to remove the dependencies.
 
 ```toml
 [dependencies]
-ksni = { version = "0.3", default-features = false, features = ["zruntime"] }
+ksni = { version = "0.4", default-features = false, features = ["zruntime"] }
 ```
 
 [Tokio]: https://tokio.rs
@@ -148,7 +148,7 @@ Enable the "blocking" feature in Cargo.toml to get a non-async API
 
 ```toml
 [dependencies]
-ksni = { version = "0.3", features = ["blocking"] }
+ksni = { version = "0.4", features = ["blocking"] }
 ```
 
 ## Testing

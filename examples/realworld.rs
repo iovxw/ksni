@@ -48,28 +48,30 @@ impl ksni::Tray for ImeTray {
         vec![
             Submenu {
                 label: "Input Method".into(),
-                submenu: vec![RadioGroup {
-                    selected: self.selected_im,
-                    select: Box::new(|this: &mut Self, selected, _| {
-                        this.switching_im = true;
-                        this.notifier
-                            .send(TrayMessage::SelectIm {
-                                im: this.available_ims[selected],
-                                index: selected,
+                submenu: vec![
+                    RadioGroup {
+                        selected: self.selected_im,
+                        select: Box::new(|this: &mut Self, selected, _| {
+                            this.switching_im = true;
+                            this.notifier
+                                .send(TrayMessage::SelectIm {
+                                    im: this.available_ims[selected],
+                                    index: selected,
+                                })
+                                .expect("main thread alive");
+                        }),
+                        options: self
+                            .available_ims
+                            .iter()
+                            .map(|im| RadioItem {
+                                label: im.to_string(),
+                                enabled: !self.switching_im,
+                                ..Default::default()
                             })
-                            .expect("main thread alive");
-                    }),
-                    options: self
-                        .available_ims
-                        .iter()
-                        .map(|im| RadioItem {
-                            label: im.to_string(),
-                            enabled: !self.switching_im,
-                            ..Default::default()
-                        })
-                        .collect(),
-                }
-                .into()],
+                            .collect(),
+                    }
+                    .into(),
+                ],
                 ..Default::default()
             }
             .into(),

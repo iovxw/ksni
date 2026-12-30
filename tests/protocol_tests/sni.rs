@@ -5,12 +5,12 @@ use ksni::{Category, Status};
 use zbus::{OwnedObjectPath, OwnedVariant};
 
 use crate::support::dbus::{
-    message_body, properties, session_connection, sni_proxy, spawn_filtered_signal_waiter,
-    spawn_signal_waiter, wait_until, Connection, DEFAULT_TIMEOUT, MENU_INTERFACE, MENU_PATH,
-    PROPERTIES_INTERFACE, SNI_INTERFACE, SNI_PATH,
+    Connection, DEFAULT_TIMEOUT, MENU_INTERFACE, MENU_PATH, PROPERTIES_INTERFACE, SNI_INTERFACE,
+    SNI_PATH, message_body, properties, session_connection, sni_proxy,
+    spawn_filtered_signal_waiter, spawn_signal_waiter, wait_until,
 };
-use crate::support::env::{wait_for_item_registration, Env, SpawnOptions, Watcher};
-use crate::support::fixtures::{snapshot_events, CallbackProbe, TestTray};
+use crate::support::env::{Env, SpawnOptions, Watcher, wait_for_item_registration};
+use crate::support::fixtures::{CallbackProbe, TestTray, snapshot_events};
 
 pub fn status_notifier_item<E: Env>() {
     let env = E::new();

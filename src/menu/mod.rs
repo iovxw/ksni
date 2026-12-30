@@ -1589,19 +1589,22 @@ mod test {
             Some("More")
         );
         // An empty submenu still advertises itself as a submenu.
-        assert!(sub
-            .to_dbus_map(&PropertyFilter::default())
-            .contains_key(&MenuProperty::ChildrenDisplay));
+        assert!(
+            sub.to_dbus_map(&PropertyFilter::default())
+                .contains_key(&MenuProperty::ChildrenDisplay)
+        );
 
-        let flat = menu_flatten(vec![RadioGroup::<()> {
-            options: vec![RadioItem {
-                label: "A".into(),
-                accessible_desc: "Option A".into(),
+        let flat = menu_flatten(vec![
+            RadioGroup::<()> {
+                options: vec![RadioItem {
+                    label: "A".into(),
+                    accessible_desc: "Option A".into(),
+                    ..Default::default()
+                }],
                 ..Default::default()
-            }],
-            ..Default::default()
-        }
-        .into()]);
+            }
+            .into(),
+        ]);
         // index 0 is the root
         assert_eq!(
             desc(&flat[1].0.to_dbus_map(&PropertyFilter::default())).as_deref(),
@@ -1713,11 +1716,13 @@ mod test {
                 submenu: vec![
                     Submenu {
                         label: "a1".into(),
-                        submenu: vec![StandardItem {
-                            label: "a1.1".into(),
-                            ..Default::default()
-                        }
-                        .into()],
+                        submenu: vec![
+                            StandardItem {
+                                label: "a1.1".into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                        ],
                         ..Default::default()
                     }
                     .into(),
@@ -1745,11 +1750,13 @@ mod test {
                     .into(),
                     Submenu {
                         label: "c2".into(),
-                        submenu: vec![StandardItem {
-                            label: "c2.1".into(),
-                            ..Default::default()
-                        }
-                        .into()],
+                        submenu: vec![
+                            StandardItem {
+                                label: "c2.1".into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                        ],
                         ..Default::default()
                     }
                     .into(),

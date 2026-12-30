@@ -5,8 +5,9 @@ use std::thread;
 use std::time::Duration;
 
 use crate::{
+    DEFAULT_XDG_TOKEN_TIMEOUT, Error, Tray,
     compat::{self, mpsc},
-    private, service, Error, Tray, DEFAULT_XDG_TOKEN_TIMEOUT,
+    private, service,
 };
 
 /// Provides blocking methods for [`Tray`]

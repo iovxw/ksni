@@ -91,7 +91,7 @@ mod tray;
 pub use menu::{MenuItem, TextDirection};
 pub use tray::{Category, Icon, Orientation, Status, ToolTip};
 
-use crate::compat::{mpsc, oneshot, task_local, Mutex};
+use crate::compat::{Mutex, mpsc, oneshot, task_local};
 
 task_local! {
     static IS_DEFAULT: Cell<TypeId>;

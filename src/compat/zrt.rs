@@ -172,14 +172,14 @@ pub mod mpsc {
 }
 
 pub mod oneshot {
-    pub use futures_channel::oneshot::{channel, Receiver, Sender};
+    pub use futures_channel::oneshot::{Receiver, Sender, channel};
 }
 
 #[cfg(test)]
 mod tests {
     use std::future;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn select_guard_true() {

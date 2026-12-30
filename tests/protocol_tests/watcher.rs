@@ -1,6 +1,6 @@
-use crate::support::dbus::{session_connection, wait_until, watcher_proxy, DEFAULT_TIMEOUT};
-use crate::support::env::{wait_for_item_registration, Env, SpawnOptions, Watcher};
-use crate::support::fixtures::{snapshot_events, RegisterItemError, TestTray, UnavailableEvent};
+use crate::support::dbus::{DEFAULT_TIMEOUT, session_connection, wait_until, watcher_proxy};
+use crate::support::env::{Env, SpawnOptions, Watcher, wait_for_item_registration};
+use crate::support::fixtures::{RegisterItemError, TestTray, UnavailableEvent, snapshot_events};
 
 pub fn dynamic_watcher_properties<E: Env>() {
     let env = E::new();

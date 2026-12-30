@@ -8,7 +8,7 @@ use zbus::Message;
 use zbus::OwnedVariant;
 
 pub use crate::support::sync_zbus::Connection;
-use crate::support::sync_zbus::{connection, Proxy};
+use crate::support::sync_zbus::{Proxy, connection};
 
 pub const WATCHER_NAME: &str = "org.kde.StatusNotifierWatcher";
 pub const WATCHER_PATH: &str = "/StatusNotifierWatcher";

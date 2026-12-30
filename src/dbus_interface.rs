@@ -5,10 +5,10 @@ use crossbeam_queue::ArrayQueue;
 use rustc_hash::FxHashMap;
 use serde::Serialize;
 use zbus::names::InterfaceName;
-use zbus::{object_server::SignalEmitter, Connection};
+use zbus::{Connection, object_server::SignalEmitter};
 use zbus::{ObjectPath, OwnedVariant, Type, Variant};
 
-use crate::compat::{select, sleep, Notify};
+use crate::compat::{Notify, select, sleep};
 use crate::menu::{MenuProperty, PropertyFilter, PropertySet};
 use crate::service::Service;
 use crate::{Icon, ToolTip, Tray};
@@ -801,11 +801,7 @@ impl<T: Tray> DbusMenu<T> {
             .0
             .lock_state(async |state| {
                 let path = state.get_icon_theme_path();
-                if path.is_empty() {
-                    vec![]
-                } else {
-                    vec![path]
-                }
+                if path.is_empty() { vec![] } else { vec![path] }
             })
             .await)
     }
@@ -840,10 +836,10 @@ mod tests {
     use macro_rules_attribute::apply;
 
     use super::{Context, StatusNotifierItem};
+    use crate::Tray;
     #[cfg(feature = "zruntime")]
     use crate::compat::zruntime_test;
     use crate::service::Service;
-    use crate::Tray;
 
     #[derive(Clone, Default)]
     struct TokenTray;

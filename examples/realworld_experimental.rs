@@ -1,6 +1,6 @@
 use std::{io::Write, thread};
 
-use ksni::experimental::{menu::*, Event, Tray, TrayMethods, TrayView};
+use ksni::experimental::{Event, Tray, TrayMethods, TrayView, menu::*};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 struct ImeTray {

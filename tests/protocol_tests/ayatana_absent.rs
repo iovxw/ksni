@@ -1,10 +1,10 @@
 use zbus::OwnedVariant;
 
 use crate::support::dbus::{
-    session_connection, sni_proxy, Connection, AYATANA_NEW_LABEL_SIGNAL, AYATANA_PROPERTIES,
-    DEFAULT_TIMEOUT,
+    AYATANA_NEW_LABEL_SIGNAL, AYATANA_PROPERTIES, Connection, DEFAULT_TIMEOUT, session_connection,
+    sni_proxy,
 };
-use crate::support::env::{wait_for_item_registration, Env, SpawnOptions, Watcher};
+use crate::support::env::{Env, SpawnOptions, Watcher, wait_for_item_registration};
 use crate::support::fixtures::TestTray;
 
 /// Without the "ayatana" feature, the extension members must not be part of

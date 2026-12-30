@@ -1,5 +1,5 @@
-use crate::support::dbus::{wait_until, DEFAULT_TIMEOUT};
-use crate::support::env::{wait_for_item_registration, Env, SpawnOptions, Watcher};
+use crate::support::dbus::{DEFAULT_TIMEOUT, wait_until};
+use crate::support::env::{Env, SpawnOptions, Watcher, wait_for_item_registration};
 use crate::support::fixtures::TestTray;
 
 pub fn tray_service_is_stopped<E: Env>() {

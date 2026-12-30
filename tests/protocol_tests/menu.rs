@@ -1,16 +1,16 @@
 use std::collections::HashMap;
 
-use ksni::menu::{CheckmarkItem, Disposition, RadioGroup, RadioItem, StandardItem, Submenu};
 use ksni::MenuItem;
+use ksni::menu::{CheckmarkItem, Disposition, RadioGroup, RadioItem, StandardItem, Submenu};
 use zbus::OwnedVariant;
 
 use crate::support::dbus::{
-    decode_layout, find_layout_by_label, menu_proxy, message_body, properties, session_connection,
-    spawn_signal_waiter, wait_until, Connection, LayoutNode, LayoutTuple, DEFAULT_TIMEOUT,
-    MENU_INTERFACE, MENU_PATH,
+    Connection, DEFAULT_TIMEOUT, LayoutNode, LayoutTuple, MENU_INTERFACE, MENU_PATH, decode_layout,
+    find_layout_by_label, menu_proxy, message_body, properties, session_connection,
+    spawn_signal_waiter, wait_until,
 };
-use crate::support::env::{wait_for_item_registration, Env, SpawnOptions, Watcher};
-use crate::support::fixtures::{snapshot_events, TestTray};
+use crate::support::env::{Env, SpawnOptions, Watcher, wait_for_item_registration};
+use crate::support::fixtures::{TestTray, snapshot_events};
 
 fn layout_menu(_tray: &TestTray<false>) -> Vec<MenuItem<TestTray<false>>> {
     vec![
@@ -36,11 +36,13 @@ fn layout_menu(_tray: &TestTray<false>) -> Vec<MenuItem<TestTray<false>>> {
         .into(),
         Submenu {
             label: "More".into(),
-            submenu: vec![StandardItem {
-                label: "Nested".into(),
-                ..Default::default()
-            }
-            .into()],
+            submenu: vec![
+                StandardItem {
+                    label: "Nested".into(),
+                    ..Default::default()
+                }
+                .into(),
+            ],
             ..Default::default()
         }
         .into(),
@@ -97,11 +99,13 @@ fn item_update_menu(
 }
 
 fn root_layout_update_menu(tray: &TestTray<false, bool>) -> Vec<MenuItem<TestTray<false, bool>>> {
-    let mut items = vec![StandardItem {
-        label: "Open".into(),
-        ..Default::default()
-    }
-    .into()];
+    let mut items = vec![
+        StandardItem {
+            label: "Open".into(),
+            ..Default::default()
+        }
+        .into(),
+    ];
     if tray.state {
         items.push(
             StandardItem {
@@ -117,11 +121,13 @@ fn root_layout_update_menu(tray: &TestTray<false, bool>) -> Vec<MenuItem<TestTra
 fn submenu_layout_update_menu(
     tray: &TestTray<false, bool>,
 ) -> Vec<MenuItem<TestTray<false, bool>>> {
-    let mut children = vec![StandardItem {
-        label: "Nested".into(),
-        ..Default::default()
-    }
-    .into()];
+    let mut children = vec![
+        StandardItem {
+            label: "Nested".into(),
+            ..Default::default()
+        }
+        .into(),
+    ];
     if tray.state {
         children.push(
             StandardItem {
@@ -147,28 +153,32 @@ fn submenu_layout_update_menu(
 }
 
 fn checkmark_click_menu(tray: &TestTray<false, bool>) -> Vec<MenuItem<TestTray<false, bool>>> {
-    vec![CheckmarkItem {
-        label: "Pinned".into(),
-        checked: tray.state,
-        activate: Box::new(|tray: &mut TestTray<false, bool>, _token| {
-            tray.state = !tray.state;
-            tray.events
-                .lock()
-                .unwrap()
-                .menu_clicks
-                .push("checkmark".into());
-        }),
-        ..Default::default()
-    }
-    .into()]
+    vec![
+        CheckmarkItem {
+            label: "Pinned".into(),
+            checked: tray.state,
+            activate: Box::new(|tray: &mut TestTray<false, bool>, _token| {
+                tray.state = !tray.state;
+                tray.events
+                    .lock()
+                    .unwrap()
+                    .menu_clicks
+                    .push("checkmark".into());
+            }),
+            ..Default::default()
+        }
+        .into(),
+    ]
 }
 
 fn about_to_show_menu(tray: &TestTray<false, bool>) -> Vec<MenuItem<TestTray<false, bool>>> {
-    let mut items = vec![StandardItem {
-        label: "Open".into(),
-        ..Default::default()
-    }
-    .into()];
+    let mut items = vec![
+        StandardItem {
+            label: "Open".into(),
+            ..Default::default()
+        }
+        .into(),
+    ];
     if tray.state {
         items.push(
             StandardItem {
@@ -182,18 +192,20 @@ fn about_to_show_menu(tray: &TestTray<false, bool>) -> Vec<MenuItem<TestTray<fal
 }
 
 fn open_item_menu(_tray: &TestTray<false>) -> Vec<MenuItem<TestTray<false>>> {
-    vec![StandardItem {
-        label: "Open".into(),
-        activate: Box::new(|tray: &mut TestTray<false>, _token| {
-            tray.events
-                .lock()
-                .unwrap()
-                .menu_clicks
-                .push("standard".into());
-        }),
-        ..Default::default()
-    }
-    .into()]
+    vec![
+        StandardItem {
+            label: "Open".into(),
+            activate: Box::new(|tray: &mut TestTray<false>, _token| {
+                tray.events
+                    .lock()
+                    .unwrap()
+                    .menu_clicks
+                    .push("standard".into());
+            }),
+            ..Default::default()
+        }
+        .into(),
+    ]
 }
 
 pub fn dbusmenu_layout<E: Env>() {
@@ -427,36 +439,40 @@ pub fn dbusmenu_events<E: Env>() {
         let layout = decode_layout(layout);
         let standard = find_layout_by_label(&layout, "Open").expect("standard item should exist");
 
-        assert!(format!(
-            "{:?}",
-            proxy
-                .call::<_, _, ()>(
-                    "Event",
-                    &(
-                        0_i32,
-                        "clicked".to_string(),
-                        OwnedVariant::from(0_u8),
-                        0_u32
+        assert!(
+            format!(
+                "{:?}",
+                proxy
+                    .call::<_, _, ()>(
+                        "Event",
+                        &(
+                            0_i32,
+                            "clicked".to_string(),
+                            OwnedVariant::from(0_u8),
+                            0_u32
+                        )
                     )
-                )
-                .expect_err("root menu clicks must fail")
-        )
-        .contains("InvalidArgs"));
-        assert!(format!(
-            "{:?}",
-            proxy
-                .call::<_, _, ()>(
-                    "Event",
-                    &(
-                        999_i32,
-                        "clicked".to_string(),
-                        OwnedVariant::from(0_u8),
-                        0_u32
+                    .expect_err("root menu clicks must fail")
+            )
+            .contains("InvalidArgs")
+        );
+        assert!(
+            format!(
+                "{:?}",
+                proxy
+                    .call::<_, _, ()>(
+                        "Event",
+                        &(
+                            999_i32,
+                            "clicked".to_string(),
+                            OwnedVariant::from(0_u8),
+                            0_u32
+                        )
                     )
-                )
-                .expect_err("invalid menu ids must fail")
-        )
-        .contains("InvalidArgs"));
+                    .expect_err("invalid menu ids must fail")
+            )
+            .contains("InvalidArgs")
+        );
 
         let before_hover = snapshot_events(&events).menu_clicks.len();
         for event_name in ["hovered", "opened", "closed", "x-test-custom"] {
@@ -474,16 +490,18 @@ pub fn dbusmenu_events<E: Env>() {
         }
         assert_eq!(snapshot_events(&events).menu_clicks.len(), before_hover);
 
-        assert!(format!(
-            "{:?}",
-            proxy
-                .call::<_, _, Vec<i32>>(
-                    "EventGroup",
-                    &(Vec::<(i32, String, OwnedVariant, u32)>::new(),)
-                )
-                .expect_err("empty EventGroup calls must fail")
-        )
-        .contains("InvalidArgs"));
+        assert!(
+            format!(
+                "{:?}",
+                proxy
+                    .call::<_, _, Vec<i32>>(
+                        "EventGroup",
+                        &(Vec::<(i32, String, OwnedVariant, u32)>::new(),)
+                    )
+                    .expect_err("empty EventGroup calls must fail")
+            )
+            .contains("InvalidArgs")
+        );
 
         let not_found: Vec<i32> = proxy
             .call(
@@ -519,21 +537,23 @@ pub fn dbusmenu_events<E: Env>() {
             snapshot_events(&events).menu_clicks,
             vec!["standard".to_string()]
         );
-        assert!(format!(
-            "{:?}",
-            proxy
-                .call::<_, _, Vec<i32>>(
-                    "EventGroup",
-                    &(vec![(
-                        999_i32,
-                        "clicked".to_string(),
-                        OwnedVariant::from(0_u8),
-                        0_u32
-                    )],),
-                )
-                .expect_err("all-invalid EventGroup calls must fail")
-        )
-        .contains("InvalidArgs"));
+        assert!(
+            format!(
+                "{:?}",
+                proxy
+                    .call::<_, _, Vec<i32>>(
+                        "EventGroup",
+                        &(vec![(
+                            999_i32,
+                            "clicked".to_string(),
+                            OwnedVariant::from(0_u8),
+                            0_u32
+                        )],),
+                    )
+                    .expect_err("all-invalid EventGroup calls must fail")
+            )
+            .contains("InvalidArgs")
+        );
     };
 
     env.shutdown_tray(&handle);
@@ -560,26 +580,30 @@ pub fn dbusmenu_about_to_show<E: Env>() {
 
         let about_to_show: bool = proxy.call("AboutToShow", &(standard.id,)).unwrap();
         assert!(!about_to_show);
-        assert!(format!(
-            "{:?}",
-            proxy
-                .call::<_, _, bool>("AboutToShow", &(999_i32,))
-                .expect_err("invalid AboutToShow ids must fail")
-        )
-        .contains("InvalidArgs"));
+        assert!(
+            format!(
+                "{:?}",
+                proxy
+                    .call::<_, _, bool>("AboutToShow", &(999_i32,))
+                    .expect_err("invalid AboutToShow ids must fail")
+            )
+            .contains("InvalidArgs")
+        );
 
         let (updates_needed, id_errors): (Vec<i32>, Vec<i32>) = proxy
             .call("AboutToShowGroup", &(vec![standard.id, 999_i32],))
             .unwrap();
         assert!(updates_needed.is_empty());
         assert_eq!(id_errors, vec![999]);
-        assert!(format!(
-            "{:?}",
-            proxy
-                .call::<_, _, (Vec<i32>, Vec<i32>)>("AboutToShowGroup", &(vec![999_i32],))
-                .expect_err("all-invalid AboutToShowGroup ids must fail")
-        )
-        .contains("InvalidArgs"));
+        assert!(
+            format!(
+                "{:?}",
+                proxy
+                    .call::<_, _, (Vec<i32>, Vec<i32>)>("AboutToShowGroup", &(vec![999_i32],))
+                    .expect_err("all-invalid AboutToShowGroup ids must fail")
+            )
+            .contains("InvalidArgs")
+        );
 
         // Root AboutToShow returns false when the tray does not modify its menu
         let about_to_show_root: bool = proxy.call("AboutToShow", &(0_i32,)).unwrap();
@@ -1022,11 +1046,13 @@ pub fn gtk_item_rebuild_workaround<E: Env>() {
 
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
             use ksni::menu::*;
-            let mut children = vec![StandardItem {
-                label: "Child".into(),
-                ..Default::default()
-            }
-            .into()];
+            let mut children = vec![
+                StandardItem {
+                    label: "Child".into(),
+                    ..Default::default()
+                }
+                .into(),
+            ];
             if self.extra {
                 children.push(
                     StandardItem {
@@ -1050,11 +1076,13 @@ pub fn gtk_item_rebuild_workaround<E: Env>() {
                 .into(),
                 Submenu {
                     label: "Other".into(),
-                    submenu: vec![StandardItem {
-                        label: "OtherChild".into(),
-                        ..Default::default()
-                    }
-                    .into()],
+                    submenu: vec![
+                        StandardItem {
+                            label: "OtherChild".into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                    ],
                     ..Default::default()
                 }
                 .into(),
@@ -1262,22 +1290,26 @@ pub fn gtk_item_rebuild_preserves_repaired_nested_submenus<E: Env>() {
             let mut a_children = vec![
                 Submenu {
                     label: "B".into(),
-                    submenu: vec![StandardItem {
-                        label: "BChild".into(),
-                        ..Default::default()
-                    }
-                    .into()],
+                    submenu: vec![
+                        StandardItem {
+                            label: "BChild".into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                    ],
                     ..Default::default()
                 }
                 .into(),
                 Submenu {
                     label: "R".into(),
                     submenu: if self.refill {
-                        vec![StandardItem {
-                            label: "RChild".into(),
-                            ..Default::default()
-                        }
-                        .into()]
+                        vec![
+                            StandardItem {
+                                label: "RChild".into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                        ]
                     } else {
                         Vec::new()
                     },
@@ -1298,22 +1330,26 @@ pub fn gtk_item_rebuild_preserves_repaired_nested_submenus<E: Env>() {
                 a_children.push(
                     Submenu {
                         label: "N".into(),
-                        submenu: vec![StandardItem {
-                            label: "NChild".into(),
-                            ..Default::default()
-                        }
-                        .into()],
+                        submenu: vec![
+                            StandardItem {
+                                label: "NChild".into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                        ],
                         ..Default::default()
                     }
                     .into(),
                 );
             }
-            vec![Submenu {
-                label: "A".into(),
-                submenu: a_children,
-                ..Default::default()
-            }
-            .into()]
+            vec![
+                Submenu {
+                    label: "A".into(),
+                    submenu: a_children,
+                    ..Default::default()
+                }
+                .into(),
+            ]
         }
     }
 
@@ -1473,21 +1509,25 @@ pub fn gtk_item_rebuild_applies_pending_layout_updates<E: Env>() {
             a_children.push(
                 Submenu {
                     label: "B".into(),
-                    submenu: vec![StandardItem {
-                        label: "BChild".into(),
-                        ..Default::default()
-                    }
-                    .into()],
+                    submenu: vec![
+                        StandardItem {
+                            label: "BChild".into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                    ],
                     ..Default::default()
                 }
                 .into(),
             );
             if self.nested {
-                let mut n_children = vec![StandardItem {
-                    label: "NChild".into(),
-                    ..Default::default()
-                }
-                .into()];
+                let mut n_children = vec![
+                    StandardItem {
+                        label: "NChild".into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                ];
                 if self.nested_extra {
                     n_children.push(
                         StandardItem {
@@ -1506,12 +1546,14 @@ pub fn gtk_item_rebuild_applies_pending_layout_updates<E: Env>() {
                     .into(),
                 );
             }
-            vec![Submenu {
-                label: "A".into(),
-                submenu: a_children,
-                ..Default::default()
-            }
-            .into()]
+            vec![
+                Submenu {
+                    label: "A".into(),
+                    submenu: a_children,
+                    ..Default::default()
+                }
+                .into(),
+            ]
         }
     }
 
@@ -1711,11 +1753,13 @@ pub fn gtk_item_rebuild_workaround_without_submenu<E: Env>() {
         }
 
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-            vec![StandardItem {
-                label: "Open".into(),
-                ..Default::default()
-            }
-            .into()]
+            vec![
+                StandardItem {
+                    label: "Open".into(),
+                    ..Default::default()
+                }
+                .into(),
+            ]
         }
     }
 
@@ -1771,11 +1815,13 @@ pub fn submenu_about_to_show_dynamic<E: Env>() {
 
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
             use ksni::menu::*;
-            let mut submenu = vec![StandardItem {
-                label: "Child".into(),
-                ..Default::default()
-            }
-            .into()];
+            let mut submenu = vec![
+                StandardItem {
+                    label: "Child".into(),
+                    ..Default::default()
+                }
+                .into(),
+            ];
             if self.extra {
                 submenu.push(
                     StandardItem {
@@ -1785,15 +1831,17 @@ pub fn submenu_about_to_show_dynamic<E: Env>() {
                     .into(),
                 );
             }
-            vec![Submenu {
-                label: "More".into(),
-                about_to_show: Box::new(|tray: &mut Self| {
-                    tray.extra = !tray.extra;
-                }),
-                submenu,
-                ..Default::default()
-            }
-            .into()]
+            vec![
+                Submenu {
+                    label: "More".into(),
+                    about_to_show: Box::new(|tray: &mut Self| {
+                        tray.extra = !tray.extra;
+                    }),
+                    submenu,
+                    ..Default::default()
+                }
+                .into(),
+            ]
         }
     }
 
@@ -1838,11 +1886,13 @@ pub fn submenu_about_to_show_group<E: Env>() {
 
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
             use ksni::menu::*;
-            let mut submenu = vec![StandardItem {
-                label: "Child".into(),
-                ..Default::default()
-            }
-            .into()];
+            let mut submenu = vec![
+                StandardItem {
+                    label: "Child".into(),
+                    ..Default::default()
+                }
+                .into(),
+            ];
             if self.extra {
                 submenu.push(
                     StandardItem {
@@ -1852,15 +1902,17 @@ pub fn submenu_about_to_show_group<E: Env>() {
                     .into(),
                 );
             }
-            vec![Submenu {
-                label: "More".into(),
-                about_to_show: Box::new(|tray: &mut Self| {
-                    tray.extra = !tray.extra;
-                }),
-                submenu,
-                ..Default::default()
-            }
-            .into()]
+            vec![
+                Submenu {
+                    label: "More".into(),
+                    about_to_show: Box::new(|tray: &mut Self| {
+                        tray.extra = !tray.extra;
+                    }),
+                    submenu,
+                    ..Default::default()
+                }
+                .into(),
+            ]
         }
     }
 
@@ -1904,16 +1956,20 @@ pub fn submenu_about_to_show_not_implemented_counter<E: Env>() {
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
             use ksni::menu::*;
             self.0.set(self.0.get() + 1);
-            vec![Submenu {
-                label: "More".into(),
-                submenu: vec![StandardItem {
-                    label: "Child".into(),
+            vec![
+                Submenu {
+                    label: "More".into(),
+                    submenu: vec![
+                        StandardItem {
+                            label: "Child".into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                    ],
                     ..Default::default()
                 }
-                .into()],
-                ..Default::default()
-            }
-            .into()]
+                .into(),
+            ]
         }
     }
 
@@ -1953,16 +2009,20 @@ pub fn submenu_open_close_not_implemented_counter<E: Env>() {
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
             use ksni::menu::*;
             self.0.set(self.0.get() + 1);
-            vec![Submenu {
-                label: "More".into(),
-                submenu: vec![StandardItem {
-                    label: "Child".into(),
+            vec![
+                Submenu {
+                    label: "More".into(),
+                    submenu: vec![
+                        StandardItem {
+                            label: "Child".into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                    ],
                     ..Default::default()
                 }
-                .into()],
-                ..Default::default()
-            }
-            .into()]
+                .into(),
+            ]
         }
     }
 
@@ -2046,11 +2106,13 @@ pub fn clicked_not_implemented_counter<E: Env>() {
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
             use ksni::menu::*;
             self.0.set(self.0.get() + 1);
-            vec![StandardItem {
-                label: "Open".into(),
-                ..Default::default()
-            }
-            .into()]
+            vec![
+                StandardItem {
+                    label: "Open".into(),
+                    ..Default::default()
+                }
+                .into(),
+            ]
         }
     }
 
@@ -2230,50 +2292,58 @@ fn dbusmenu_layout_assertions(connection: &Connection, service_name: &str) {
         .unwrap();
     let label_value: String = label_value.try_into().unwrap();
     assert_eq!(label_value, "Open".to_string());
-    assert!(format!(
-        "{:?}",
-        proxy
-            .call::<_, _, OwnedVariant>("GetProperty", &(999_i32, "label".to_string()))
-            .expect_err("invalid item ids must fail")
-    )
-    .contains("InvalidArgs"));
-    assert!(format!(
-        "{:?}",
-        proxy
-            .call::<_, _, OwnedVariant>("GetProperty", &(standard.id, "missing".to_string()))
-            .expect_err("invalid property names must fail")
-    )
-    .contains("InvalidArgs"));
+    assert!(
+        format!(
+            "{:?}",
+            proxy
+                .call::<_, _, OwnedVariant>("GetProperty", &(999_i32, "label".to_string()))
+                .expect_err("invalid item ids must fail")
+        )
+        .contains("InvalidArgs")
+    );
+    assert!(
+        format!(
+            "{:?}",
+            proxy
+                .call::<_, _, OwnedVariant>("GetProperty", &(standard.id, "missing".to_string()))
+                .expect_err("invalid property names must fail")
+        )
+        .contains("InvalidArgs")
+    );
 }
 
 pub fn submenu_open_close_callbacks<E: Env>() {
     let env = E::new();
     let _watcher = Watcher::start(true, None);
     let (tray, events) = TestTray::<false>::new("runtime-protocol-tray", (), |_| {
-        vec![Submenu {
-            label: "More".into(),
-            open: Box::new(|tray: &mut TestTray<false>| {
-                tray.events
-                    .lock()
-                    .unwrap()
-                    .menu_opens
-                    .push("submenu".into());
-            }),
-            close: Box::new(|tray: &mut TestTray<false>| {
-                tray.events
-                    .lock()
-                    .unwrap()
-                    .menu_closes
-                    .push("submenu".into());
-            }),
-            submenu: vec![StandardItem {
-                label: "Nested".into(),
+        vec![
+            Submenu {
+                label: "More".into(),
+                open: Box::new(|tray: &mut TestTray<false>| {
+                    tray.events
+                        .lock()
+                        .unwrap()
+                        .menu_opens
+                        .push("submenu".into());
+                }),
+                close: Box::new(|tray: &mut TestTray<false>| {
+                    tray.events
+                        .lock()
+                        .unwrap()
+                        .menu_closes
+                        .push("submenu".into());
+                }),
+                submenu: vec![
+                    StandardItem {
+                        label: "Nested".into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                ],
                 ..Default::default()
             }
-            .into()],
-            ..Default::default()
-        }
-        .into()]
+            .into(),
+        ]
     });
     let handle = env
         .spawn_tray(tray, SpawnOptions::default())

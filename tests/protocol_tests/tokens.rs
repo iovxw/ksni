@@ -1,27 +1,29 @@
 use std::time::{Duration, Instant};
 
-use ksni::menu::StandardItem;
 use ksni::MenuItem;
+use ksni::menu::StandardItem;
 use zbus::OwnedVariant;
 
 use crate::support::dbus::{
-    decode_layout, find_layout_by_label, menu_proxy, session_connection, sni_proxy, Connection,
-    LayoutTuple, DEFAULT_TIMEOUT,
+    Connection, DEFAULT_TIMEOUT, LayoutTuple, decode_layout, find_layout_by_label, menu_proxy,
+    session_connection, sni_proxy,
 };
-use crate::support::env::{wait_for_item_registration, Env, SpawnOptions, Watcher};
-use crate::support::fixtures::{snapshot_events, CallbackProbe, TestTray};
+use crate::support::env::{Env, SpawnOptions, Watcher, wait_for_item_registration};
+use crate::support::fixtures::{CallbackProbe, TestTray, snapshot_events};
 
 fn token_menu(_tray: &TestTray<false>) -> Vec<MenuItem<TestTray<false>>> {
-    vec![StandardItem {
-        label: "Open".into(),
-        activate: Box::new(|tray: &mut TestTray<false>, token| {
-            let mut events = tray.events.lock().unwrap();
-            events.menu_clicks.push("standard".into());
-            events.menu_click_tokens.push(token);
-        }),
-        ..Default::default()
-    }
-    .into()]
+    vec![
+        StandardItem {
+            label: "Open".into(),
+            activate: Box::new(|tray: &mut TestTray<false>, token| {
+                let mut events = tray.events.lock().unwrap();
+                events.menu_clicks.push("standard".into());
+                events.menu_click_tokens.push(token);
+            }),
+            ..Default::default()
+        }
+        .into(),
+    ]
 }
 
 /// Drives the tray the way the reference hosts do and checks that every event

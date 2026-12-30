@@ -33,8 +33,8 @@ pub fn block_on<T>(future: impl Future<Output = T>) -> T {
 }
 
 pub mod mpsc {
-    pub use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+    pub use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 }
 pub mod oneshot {
-    pub use tokio::sync::oneshot::{channel, Receiver, Sender};
+    pub use tokio::sync::oneshot::{Receiver, Sender, channel};
 }

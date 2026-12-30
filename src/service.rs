@@ -2,21 +2,21 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::future::Future;
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use futures_util::{future::Either, stream, StreamExt};
+use futures_util::{StreamExt, future::Either, stream};
 use pastey::paste;
 use rustc_hash::{FxHashMap, FxHashSet};
+use zbus::Connection;
 use zbus::fdo::DBusProxy;
 use zbus::object_server::SignalEmitter;
-use zbus::Connection;
 use zbus::{OwnedVariant, Variant};
 
-use crate::compat::{mpsc, select, Mutex};
+use crate::compat::{Mutex, mpsc, select};
 use crate::dbus_interface::{
-    Context, DbusMenu, Layout, MenuOnlyStatusNotifierItem, StatusNotifierItem,
-    StatusNotifierWatcherProxy, MENU_INTERFACE, MENU_PATH, SNI_INTERFACE, SNI_PATH,
+    Context, DbusMenu, Layout, MENU_INTERFACE, MENU_PATH, MenuOnlyStatusNotifierItem,
+    SNI_INTERFACE, SNI_PATH, StatusNotifierItem, StatusNotifierWatcherProxy,
 };
 use crate::menu;
 use crate::{Error, HandleRequest, Tray};
@@ -1189,10 +1189,10 @@ mod tests {
     use std::sync::Arc;
 
     use super::{Service, State};
+    use crate::Tray;
     #[cfg(feature = "zruntime")]
     use crate::compat::zruntime_test;
     use crate::menu::{MenuProperty, PropertyFilter, StandardItem};
-    use crate::Tray;
     #[cfg(feature = "zruntime")]
     use macro_rules_attribute::apply;
     use zbus::OwnedVariant;
@@ -1212,11 +1212,13 @@ mod tests {
                     submenu: vec![
                         crate::menu::Submenu {
                             label: "nested-submenu".into(),
-                            submenu: vec![StandardItem {
-                                label: "deep-item".into(),
-                                ..Default::default()
-                            }
-                            .into()],
+                            submenu: vec![
+                                StandardItem {
+                                    label: "deep-item".into(),
+                                    ..Default::default()
+                                }
+                                .into(),
+                            ],
                             ..Default::default()
                         }
                         .into(),
@@ -1332,12 +1334,16 @@ mod tests {
         }
         assert_eq!(service.next_item_id, len);
 
-        assert!(service
-            .get_menu_item(-1, &PropertyFilter::default())
-            .is_none());
-        assert!(service
-            .get_menu_item(len, &PropertyFilter::default())
-            .is_none());
+        assert!(
+            service
+                .get_menu_item(-1, &PropertyFilter::default())
+                .is_none()
+        );
+        assert!(
+            service
+                .get_menu_item(len, &PropertyFilter::default())
+                .is_none()
+        );
     }
 
     #[test]
@@ -1432,16 +1438,20 @@ mod tests {
         }
 
         fn menu(&self) -> Vec<crate::MenuItem<Self>> {
-            let mut submenu = vec![crate::menu::Submenu {
-                label: "nested-submenu".into(),
-                submenu: vec![StandardItem {
-                    label: "deep-item".into(),
+            let mut submenu = vec![
+                crate::menu::Submenu {
+                    label: "nested-submenu".into(),
+                    submenu: vec![
+                        StandardItem {
+                            label: "deep-item".into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                    ],
                     ..Default::default()
                 }
-                .into()],
-                ..Default::default()
-            }
-            .into()];
+                .into(),
+            ];
             if self.insert {
                 submenu.push(
                     StandardItem {
@@ -1527,11 +1537,13 @@ mod tests {
                 crate::menu::Submenu {
                     label: "empty".into(),
                     submenu: if self.filled {
-                        vec![StandardItem {
-                            label: "first-child".into(),
-                            ..Default::default()
-                        }
-                        .into()]
+                        vec![
+                            StandardItem {
+                                label: "first-child".into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                        ]
                     } else {
                         Vec::new()
                     },
@@ -2010,11 +2022,14 @@ mod tests {
                                                             .into(),
                                                             crate::menu::Submenu {
                                                                 label: "0.1.1.1.0.1".into(),
-                                                                submenu: vec![StandardItem {
-                                                                    label: "0.1.1.1.0.1.0".into(),
-                                                                    ..Default::default()
-                                                                }
-                                                                .into()],
+                                                                submenu: vec![
+                                                                    StandardItem {
+                                                                        label: "0.1.1.1.0.1.0"
+                                                                            .into(),
+                                                                        ..Default::default()
+                                                                    }
+                                                                    .into(),
+                                                                ],
                                                                 ..Default::default()
                                                             }
                                                             .into(),
@@ -2056,11 +2071,13 @@ mod tests {
                             .into(),
                             crate::menu::Submenu {
                                 label: "0.3".into(),
-                                submenu: vec![StandardItem {
-                                    label: "0.3.0".into(),
-                                    ..Default::default()
-                                }
-                                .into()],
+                                submenu: vec![
+                                    StandardItem {
+                                        label: "0.3.0".into(),
+                                        ..Default::default()
+                                    }
+                                    .into(),
+                                ],
                                 ..Default::default()
                             }
                             .into(),
@@ -2096,11 +2113,13 @@ mod tests {
                                     .into(),
                                     crate::menu::Submenu {
                                         label: "2.1.2".into(),
-                                        submenu: vec![StandardItem {
-                                            label: "2.1.2.0".into(),
-                                            ..Default::default()
-                                        }
-                                        .into()],
+                                        submenu: vec![
+                                            StandardItem {
+                                                label: "2.1.2.0".into(),
+                                                ..Default::default()
+                                            }
+                                            .into(),
+                                        ],
                                         ..Default::default()
                                     }
                                     .into(),
@@ -2122,34 +2141,36 @@ mod tests {
                         submenu: vec![
                             crate::menu::Submenu {
                                 label: "3.0".into(),
-                                submenu: vec![crate::menu::Submenu {
-                                    label: "3.0.0".into(),
-                                    submenu: vec![
-                                        StandardItem {
-                                            label: "3.0.0.0".into(),
-                                            ..Default::default()
-                                        }
-                                        .into(),
-                                        StandardItem {
-                                            label: "3.0.0.1".into(),
-                                            ..Default::default()
-                                        }
-                                        .into(),
-                                        crate::menu::Submenu {
-                                            label: "3.0.0.2".into(),
-                                            submenu: Vec::new(),
-                                            ..Default::default()
-                                        }
-                                        .into(),
-                                        StandardItem {
-                                            label: "3.0.0.3".into(),
-                                            ..Default::default()
-                                        }
-                                        .into(),
-                                    ],
-                                    ..Default::default()
-                                }
-                                .into()],
+                                submenu: vec![
+                                    crate::menu::Submenu {
+                                        label: "3.0.0".into(),
+                                        submenu: vec![
+                                            StandardItem {
+                                                label: "3.0.0.0".into(),
+                                                ..Default::default()
+                                            }
+                                            .into(),
+                                            StandardItem {
+                                                label: "3.0.0.1".into(),
+                                                ..Default::default()
+                                            }
+                                            .into(),
+                                            crate::menu::Submenu {
+                                                label: "3.0.0.2".into(),
+                                                submenu: Vec::new(),
+                                                ..Default::default()
+                                            }
+                                            .into(),
+                                            StandardItem {
+                                                label: "3.0.0.3".into(),
+                                                ..Default::default()
+                                            }
+                                            .into(),
+                                        ],
+                                        ..Default::default()
+                                    }
+                                    .into(),
+                                ],
                                 ..Default::default()
                             }
                             .into(),
@@ -2792,9 +2813,11 @@ mod tests {
         let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
         let service = blocking_lock_service(&service);
 
-        assert!(service
-            .build_layout(999, None, &PropertyFilter::default())
-            .is_none());
+        assert!(
+            service
+                .build_layout(999, None, &PropertyFilter::default())
+                .is_none()
+        );
     }
 
     #[test]
@@ -2855,9 +2878,11 @@ mod tests {
         let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
         let service = blocking_lock_service(&service);
 
-        assert!(service
-            .get_menu_item(999, &PropertyFilter::default())
-            .is_none());
+        assert!(
+            service
+                .get_menu_item(999, &PropertyFilter::default())
+                .is_none()
+        );
     }
 
     #[test]

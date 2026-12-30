@@ -3,11 +3,11 @@ use std::collections::HashMap;
 use zbus::OwnedVariant;
 
 use crate::support::dbus::{
-    message_body, properties, session_connection, sni_proxy, spawn_filtered_signal_waiter,
-    spawn_signal_waiter, Connection, SignalWaiter, AYATANA_NEW_LABEL_SIGNAL, AYATANA_PROPERTIES,
-    DEFAULT_TIMEOUT, PROPERTIES_INTERFACE, SNI_INTERFACE, SNI_PATH,
+    AYATANA_NEW_LABEL_SIGNAL, AYATANA_PROPERTIES, Connection, DEFAULT_TIMEOUT,
+    PROPERTIES_INTERFACE, SNI_INTERFACE, SNI_PATH, SignalWaiter, message_body, properties,
+    session_connection, sni_proxy, spawn_filtered_signal_waiter, spawn_signal_waiter,
 };
-use crate::support::env::{wait_for_item_registration, Env, SpawnOptions, Watcher};
+use crate::support::env::{Env, SpawnOptions, Watcher, wait_for_item_registration};
 use crate::support::fixtures::TestTray;
 
 /// The "ayatana" feature exports the Ayatana extension properties and signal

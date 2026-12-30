@@ -631,10 +631,10 @@ fn diff_menu<T>(
             new_child_ids.push(id);
         }
 
-        if let Some(old_entry) = old_entry {
-            if old_entry.children != new_child_ids {
-                changed_parents.push(old_id.expect("old entry has an id"));
-            }
+        if let Some(old_entry) = old_entry
+            && old_entry.children != new_child_ids
+        {
+            changed_parents.push(old_id.expect("old entry has an id"));
         }
 
         for (position, &new_child) in new_children.iter().enumerate() {
@@ -758,7 +758,7 @@ impl<T: Tray> State<T> {
             self.pending_gtk_submenu_ids.extend(
                 self.menu
                     .iter()
-                    .filter(|(&id, entry)| id != 0 && entry.item.is_submenu())
+                    .filter(|&(&id, ref entry)| id != 0 && entry.item.is_submenu())
                     .map(|(&id, _)| id),
             );
             return;

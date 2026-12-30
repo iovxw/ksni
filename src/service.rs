@@ -708,12 +708,35 @@ fn match_children<T>(
 }
 
 fn single_thread_runtime() -> bool {
+    // User can enable zbus's `tokio` feature without enabling
+    // ksni's own `tokio` feature:
+    //
+    //   app using tokio
+    //   ├── ksni (default-features = false, features = ["zruntime"])
+    //   └── zbus (features = ["tokio"])
+    //
+    // Cargo resolves that to:
+    //
+    //   zbus: default-rt + tokio
+    //   ksni: zruntime
+    //
+    // zbus may then run on Tokio while `#[cfg(feature = "tokio")]` is false
+    // here.
     #[cfg(feature = "tokio")]
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        return handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::CurrentThread;
+    if let Ok(handle) = tokio::runtime::Handle::try_current()
+        && handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::CurrentThread
+    {
+        return true;
     }
 
-    cfg!(feature = "zruntime")
+    // zbus dispatches methods on the connection's runtime, so `SharedRuntime::running()`
+    // identifies a zruntime connection.
+    #[cfg(feature = "zruntime")]
+    if zruntime::SharedRuntime::running().is_some() {
+        return true;
+    }
+
+    false
 }
 
 // dbus methods

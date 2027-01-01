@@ -1429,10 +1429,13 @@ mod tests {
 
         #[cfg(not(feature = "tokio"))]
         {
-            let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
-            let mut service = blocking_lock_service(&service);
-            service.enable_workarounds(0, -1, &valid());
-            assert!(!service.gtk_item_rebuild_workaround_enabled);
+            let runtime = zruntime::SharedRuntime::new().unwrap();
+            runtime.block_on(async {
+                let service = Service::new(TestTray, crate::DEFAULT_XDG_TOKEN_TIMEOUT).state;
+                let mut service = service.lock().await;
+                service.enable_workarounds(0, -1, &valid());
+                assert!(!service.gtk_item_rebuild_workaround_enabled);
+            });
         }
     }
 

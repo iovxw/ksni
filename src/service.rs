@@ -1246,7 +1246,7 @@ mod tests {
     #[cfg(all(feature = "zruntime", not(feature = "tokio")))]
     fn blocking_lock_service<'a, T>(
         service: &'a Arc<crate::compat::Mutex<State<T>>>,
-    ) -> zruntime::lock::MutexGuard<'a, State<T>> {
+    ) -> zruntime::sync::lock::MutexGuard<'a, State<T>> {
         zruntime::block_on(service.lock())
     }
 

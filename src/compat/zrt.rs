@@ -4,15 +4,15 @@ use std::time::Duration;
 pub use task_local::task_local;
 #[cfg(all(feature = "blocking", not(feature = "tokio")))]
 pub use zruntime::block_on;
-pub use zruntime::lock::Mutex;
+pub use zruntime::sync::lock::Mutex;
 #[cfg(feature = "tokio")]
-pub use zruntime::lock::MutexGuard;
+pub use zruntime::sync::lock::MutexGuard;
 
-pub struct Notify(zruntime::Event);
+pub struct Notify(zruntime::sync::Event);
 
 impl Notify {
     pub fn new() -> Self {
-        Self(zruntime::Event::new())
+        Self(zruntime::sync::Event::new())
     }
 
     // do not use async fn, we need call listen() immediately

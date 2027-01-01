@@ -2,6 +2,7 @@
 
 ## Fixed
 - Add a workaround for missing submenu items in libdbusmenu-gtk (#65)
+- Property reads no longer suppress pending tray update signals (#54)
 
 # 0.4.0 (2026-12-24)
 
